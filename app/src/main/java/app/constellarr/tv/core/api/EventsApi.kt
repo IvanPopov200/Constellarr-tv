@@ -8,9 +8,13 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -130,71 +134,83 @@ suspend fun streamEvents(
     endpoint.headers.forEach { (k, v) -> reqBuilder.header(k, v) }
 
     val call = sseClient.newCall(reqBuilder.build())
-    val parentJob = coroutineContext[kotlinx.coroutines.Job]
-    val handle = parentJob?.invokeOnCompletion { call.cancel() }
 
     try {
-        withContext(Dispatchers.IO) {
-            val response = try {
-                call.execute()
-            } catch (_: IOException) {
-                if (!currentCoroutineContext().isActive) return@withContext
-                throw ApiError(ApiErrorKind.Network, "The server could not be reached.")
+        coroutineScope {
+            // Cancels the OkHttp call immediately when the scope cancels, unblocking stream.read().
+            val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    call.cancel()
+                }
             }
-
-            response.use { res ->
-                if (!currentCoroutineContext().isActive) return@withContext
-                detectRedirect(endpoint.uri, res)?.let { throw it }
-                if (!res.isSuccessful) {
-                    val kind = if (res.code == 401) ApiErrorKind.Unauthorized else ApiErrorKind.Server
-                    throw ApiError(kind, "The event stream answered ${res.code}.", res.code)
-                }
-                val contentType = res.header("Content-Type").orEmpty()
-                if (!contentType.startsWith("text/event-stream", ignoreCase = true)) {
-                    throw ApiError(ApiErrorKind.Server, "The event stream answered with something other than events.", res.code)
-                }
-
-                val stream = res.body.byteStream()
-                val decoder = StandardCharsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPLACE)
-                    .onUnmappableCharacter(CodingErrorAction.REPLACE)
-                val readBuf = ByteArray(4096)
-                // Extra 4 bytes to carry an incomplete multi-byte UTF-8 sequence across reads.
-                val byteBuffer = ByteBuffer.allocate(readBuf.size + 4)
-                val charBuffer = CharBuffer.allocate(readBuf.size + 4)
-                var opened = false
-                var rest = ""
-
-                while (currentCoroutineContext().isActive) {
-                    val read = try {
-                        stream.read(readBuf)
+            try {
+                withContext(Dispatchers.IO) {
+                    val response = try {
+                        call.execute()
                     } catch (_: IOException) {
                         if (!currentCoroutineContext().isActive) return@withContext
-                        throw ApiError(ApiErrorKind.Network, "The event stream was interrupted.")
-                    }
-                    if (read < 0) return@withContext
-                    if (read == 0) continue
-                    if (!currentCoroutineContext().isActive) return@withContext
-
-                    if (!opened) {
-                        opened = true
-                        onOpen()
+                        throw ApiError(ApiErrorKind.Network, "The server could not be reached.")
                     }
 
-                    byteBuffer.put(readBuf, 0, read)
-                    byteBuffer.flip()
-                    charBuffer.clear()
-                    decoder.decode(byteBuffer, charBuffer, false)
-                    byteBuffer.compact()
-                    charBuffer.flip()
-
-                    val parsed = parseSseBuffer(rest + charBuffer.toString())
-                    rest = parsed.rest
-                    for (event in parsed.events) {
+                    response.use { res ->
                         if (!currentCoroutineContext().isActive) return@withContext
-                        onEvent(event)
+                        detectRedirect(endpoint.uri, res)?.let { throw it }
+                        if (!res.isSuccessful) {
+                            val kind = if (res.code == 401) ApiErrorKind.Unauthorized else ApiErrorKind.Server
+                            throw ApiError(kind, "The event stream answered ${res.code}.", res.code)
+                        }
+                        val contentType = res.header("Content-Type").orEmpty()
+                        if (!contentType.startsWith("text/event-stream", ignoreCase = true)) {
+                            throw ApiError(ApiErrorKind.Server, "The event stream answered with something other than events.", res.code)
+                        }
+
+                        val stream = res.body.byteStream()
+                        val decoder = StandardCharsets.UTF_8.newDecoder()
+                            .onMalformedInput(CodingErrorAction.REPLACE)
+                            .onUnmappableCharacter(CodingErrorAction.REPLACE)
+                        val readBuf = ByteArray(4096)
+                        // Extra 4 bytes to carry an incomplete multi-byte UTF-8 sequence across reads.
+                        val byteBuffer = ByteBuffer.allocate(readBuf.size + 4)
+                        val charBuffer = CharBuffer.allocate(readBuf.size + 4)
+                        var opened = false
+                        var rest = ""
+
+                        while (currentCoroutineContext().isActive) {
+                            val read = try {
+                                stream.read(readBuf)
+                            } catch (_: IOException) {
+                                if (!currentCoroutineContext().isActive) return@withContext
+                                throw ApiError(ApiErrorKind.Network, "The event stream was interrupted.")
+                            }
+                            if (read < 0) return@withContext
+                            if (read == 0) continue
+                            if (!currentCoroutineContext().isActive) return@withContext
+
+                            if (!opened) {
+                                opened = true
+                                onOpen()
+                            }
+
+                            byteBuffer.put(readBuf, 0, read)
+                            byteBuffer.flip()
+                            charBuffer.clear()
+                            decoder.decode(byteBuffer, charBuffer, false)
+                            byteBuffer.compact()
+                            charBuffer.flip()
+
+                            val parsed = parseSseBuffer(rest + charBuffer.toString())
+                            rest = parsed.rest
+                            for (event in parsed.events) {
+                                if (!currentCoroutineContext().isActive) return@withContext
+                                onEvent(event)
+                            }
+                        }
                     }
                 }
+            } finally {
+                cancelWatcher.cancel()
             }
         }
     } catch (e: CancellationException) {
@@ -206,7 +222,6 @@ suspend fun streamEvents(
         if (!currentCoroutineContext().isActive) return
         throw ApiError(ApiErrorKind.Network, "The event stream was interrupted.")
     } finally {
-        handle?.dispose()
         call.cancel()
     }
 }

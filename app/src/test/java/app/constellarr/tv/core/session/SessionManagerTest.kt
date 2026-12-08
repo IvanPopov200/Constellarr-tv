@@ -7,6 +7,7 @@ import app.constellarr.tv.core.api.MoviesApi
 import app.constellarr.tv.core.api.Permissions
 import app.constellarr.tv.core.api.ServerEvent
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -283,6 +284,62 @@ class SessionManagerTest {
             manager.initialLoadJob.join()
             val state = manager.state.value as SessionState.SignedOut
             assertTrue(state.savedProblem.orEmpty().contains("http://nas/old/../media"))
+        }
+    }
+
+    @Test
+    fun `stale SSE stream completion does not clear newer foreground stream connection state`() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/v1/auth/me" -> MockResponse()
+                    .setResponseCode(200)
+                    .setBody("""{"id":"u1","name":"alex","permissions":["library.read"]}""")
+
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val streamNum = AtomicInteger(0)
+        val firstOpened = CompletableDeferred<Unit>()
+        val releaseFirstFinally = CompletableDeferred<Unit>()
+        val firstFinished = CompletableDeferred<Unit>()
+        val secondOpened = CompletableDeferred<Unit>()
+
+        val streamer: EventStreamer = { _, onOpen, _, _ ->
+            val id = streamNum.incrementAndGet()
+            onOpen()
+            if (id == 1) {
+                firstOpened.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    // Simulate a slow teardown finishing after stream #2 is already open.
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        releaseFirstFinally.await()
+                    }
+                    firstFinished.complete(Unit)
+                }
+            } else {
+                secondOpened.complete(Unit)
+                awaitCancellation()
+            }
+        }
+
+        runWithManager(streamer = streamer) { manager ->
+            manager.initialLoadJob.join()
+            manager.connect(SavedConnection(baseUrl(), "ctlr_tok", minted = true))
+            firstOpened.await()
+            manager.sseConnected.first { it }
+
+            manager.onBackground()
+            manager.onForeground()
+            secondOpened.await()
+            manager.sseConnected.first { it }
+
+            releaseFirstFinally.complete(Unit)
+            firstFinished.await()
+
+            assertTrue("Stale SSE stream must not clear newer stream state", manager.sseConnected.value)
         }
     }
 }

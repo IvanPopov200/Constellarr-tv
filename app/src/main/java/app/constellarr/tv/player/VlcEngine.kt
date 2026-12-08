@@ -151,7 +151,7 @@ fun VlcEngineView(
             latestCallbacks.onError(redactStreamUrls(rawMessage))
         }
 
-        // Accept certificate prompts for the user's server; dismiss logins since no credentials exist.
+        // Reject certificate/security prompts and dismiss login prompts so tokens are never sent to untrusted hosts.
         Dialog.setCallbacks(
             session.libVlc,
             object : Dialog.Callbacks {
@@ -167,7 +167,8 @@ fun VlcEngineView(
                 }
 
                 override fun onDisplay(dialog: Dialog.QuestionDialog) {
-                    dialog.postAction(1)
+                    dialog.dismiss()
+                    fail("Playback refused an untrusted certificate or security prompt.")
                 }
 
                 override fun onDisplay(dialog: Dialog.ProgressDialog) = Unit
@@ -274,14 +275,31 @@ fun VlcEngineView(
     LaunchedEffect(session, source, externalSubtitles) {
         if (session.released.get() || source.isBlank()) return@LaunchedEffect
         session.resetForNewMedia()
-        val media = Media(session.libVlc, Uri.parse(source)).apply {
+
+        val proxy = session.replaceProxy {
+            if (!session.released.get() && !session.failed) {
+                session.failed = true
+                latestCallbacks.onError("Jellyfin redirected the media stream, which is blocked for security.")
+            }
+        }
+        val proxiedSource = try {
+            proxy.register(source)
+        } catch (_: Throwable) {
+            session.failed = true
+            latestCallbacks.onError("Unable to prepare the media stream.")
+            return@LaunchedEffect
+        }
+        val proxiedSubtitles = externalSubtitles.mapNotNull { subtitle ->
+            if (subtitle.uri.isBlank()) return@mapNotNull null
+            runCatching { proxy.register(subtitle.uri) }.getOrNull()
+        }
+
+        val media = Media(session.libVlc, Uri.parse(proxiedSource)).apply {
             if (startPositionSeconds.isFinite() && startPositionSeconds > 0.0) {
                 addOption(String.format(Locale.US, ":start-time=%.3f", startPositionSeconds))
             }
-            externalSubtitles.forEach { subtitle ->
-                if (subtitle.uri.isNotBlank()) {
-                    addSlave(IMedia.Slave(IMedia.Slave.Type.Subtitle, SUBTITLE_SLAVE_PRIORITY, subtitle.uri))
-                }
+            proxiedSubtitles.forEach { subtitleUri ->
+                addSlave(IMedia.Slave(IMedia.Slave.Type.Subtitle, SUBTITLE_SLAVE_PRIORITY, subtitleUri))
             }
         }
         session.mediaPlayer.media = media
@@ -344,6 +362,16 @@ private class VlcSession(
     @Volatile
     var hasLoadedMedia: Boolean = false
 
+    @Volatile
+    private var streamProxy: LocalStreamProxy? = null
+
+    fun replaceProxy(onRedirectBlocked: () -> Unit): LocalStreamProxy {
+        safely { streamProxy?.close() }
+        return LocalStreamProxy(onRedirectBlocked = onRedirectBlocked).also {
+            streamProxy = it
+        }
+    }
+
     fun resetForNewMedia() {
         failed = false
         endedEmitted.set(false)
@@ -359,6 +387,8 @@ private class VlcSession(
         safely { mediaPlayer.detachViews() }
         safely { mediaPlayer.release() }
         safely { libVlc.release() }
+        safely { streamProxy?.close() }
+        streamProxy = null
     }
 
     private inline fun safely(block: () -> Unit) {

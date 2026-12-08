@@ -26,6 +26,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicLong
 import okhttp3.OkHttpClient
 
 sealed interface SessionState {
@@ -72,6 +73,7 @@ class SessionManager(
     @Volatile
     private var isForeground: Boolean = true
     private var sseJob: Job? = null
+    private val sseGeneration = AtomicLong(0L)
     private var recheckJob: Job? = null
     private var recheckTarget: SavedConnection? = null
     private var recheckAgain: Boolean = false
@@ -306,6 +308,7 @@ class SessionManager(
     }
 
     private fun stopSse() {
+        sseGeneration.incrementAndGet()
         sseJob?.cancel()
         sseJob = null
         _sseConnected.value = false
@@ -313,18 +316,27 @@ class SessionManager(
 
     private fun startSseFor(connection: SavedConnection, api: ApiClient) {
         stopSse()
+        val generation = sseGeneration.incrementAndGet()
         val streamClient = api.withoutAuthCallback()
         sseJob = scope.launch {
             var attempt = 0
-            while (isActive && isForeground && (_state.value as? SessionState.SignedIn)?.connection == connection) {
+            while (
+                isActive &&
+                isForeground &&
+                sseGeneration.get() == generation &&
+                (_state.value as? SessionState.SignedIn)?.connection == connection
+            ) {
                 try {
                     eventStreamer(
                         streamClient,
                         {
                             attempt = 0
-                            _sseConnected.value = true
+                            if (sseGeneration.get() == generation) {
+                                _sseConnected.value = true
+                            }
                         },
                         { event ->
+                            if (sseGeneration.get() != generation) return@eventStreamer
                             _events.tryEmit(event)
                             if (event is ServerEvent.AccountChanged || event is ServerEvent.SignedOut) {
                                 recheckAuth()
@@ -335,16 +347,23 @@ class SessionManager(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: ApiError) {
-                    if (e.kind == ApiErrorKind.Unauthorized) {
+                    if (e.kind == ApiErrorKind.Unauthorized && sseGeneration.get() == generation) {
                         recheckAuth()
                     }
                 } catch (_: Throwable) {
                     // Treated as transient disconnect; loop backs off and retries.
                 } finally {
-                    _sseConnected.value = false
+                    if (sseGeneration.get() == generation) {
+                        _sseConnected.value = false
+                    }
                 }
 
-                if (!isActive || !isForeground || (_state.value as? SessionState.SignedIn)?.connection != connection) {
+                if (
+                    !isActive ||
+                    !isForeground ||
+                    sseGeneration.get() != generation ||
+                    (_state.value as? SessionState.SignedIn)?.connection != connection
+                ) {
                     break
                 }
                 val shift = attempt.coerceAtMost(10)

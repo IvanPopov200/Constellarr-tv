@@ -148,4 +148,11 @@ class FormattersAndArtworkTest {
         assertNull(resolveArtwork("https://constellarr.local", "secret-token", "/relative/non-api.png", 300))
         assertFalse(local?.headers?.isEmpty() == true)
     }
+
+    @Test
+    fun artworkHttpClientDisablesRedirects() {
+        val client = ArtworkImageLoader.createNoRedirectOkHttpClient()
+        assertFalse(client.followRedirects)
+        assertFalse(client.followSslRedirects)
+    }
 }

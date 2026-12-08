@@ -1,6 +1,15 @@
 package app.constellarr.tv.core.api
 
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -165,5 +174,66 @@ class EventsParserTest {
             assertEquals(ApiErrorKind.Unauthorized, error.kind)
         }
         assertFalse(opened)
+    }
+
+    @Test
+    fun `streamEvents cancels immediately while blocked on an idle real socket`() = runBlocking {
+        // Hold an open HTTP response after sending an initial SSE comment so stream.read() blocks indefinitely.
+        val serverSocket = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        val releaseServer = CountDownLatch(1)
+        val serverThread = Thread {
+            try {
+                serverSocket.accept().use { sock ->
+                    val reader = sock.getInputStream().bufferedReader()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    val out = sock.getOutputStream()
+                    out.write(
+                        ("HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: text/event-stream\r\n" +
+                            "Connection: close\r\n\r\n" +
+                            ": connected\n\n").toByteArray(),
+                    )
+                    out.flush()
+                    releaseServer.await(15, TimeUnit.SECONDS)
+                }
+            } catch (_: Throwable) {
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        try {
+            val opened = CompletableDeferred<Unit>()
+            val client = ApiClient(
+                serverUrl = "http://127.0.0.1:${serverSocket.localPort}",
+                token = "ctlr_secret",
+            )
+            val job = launch(Dispatchers.IO) {
+                streamEvents(
+                    client = client,
+                    onOpen = { opened.complete(Unit) },
+                    onEvent = {},
+                    idleTimeoutMs = 30_000L,
+                )
+            }
+            withTimeout(5_000L) { opened.await() }
+
+            val startNs = System.nanoTime()
+            job.cancel()
+            withTimeout(2_000L) { job.join() }
+            val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+            assertTrue("Expected fast socket cancellation, took ${elapsedMs}ms", elapsedMs < 2_000L)
+        } finally {
+            releaseServer.countDown()
+            try {
+                serverSocket.close()
+            } catch (_: Throwable) {
+            }
+            serverThread.join(1_000L)
+        }
     }
 }

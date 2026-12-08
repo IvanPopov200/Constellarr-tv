@@ -10,7 +10,8 @@ Constellarr TV plays the library directly from Jellyfin and requests the origina
 
 - Configures `--network-caching=1500` for smooth LAN/VPN streaming and optional `--aout=audiotrack` when HDMI audio passthrough is enabled in Account settings.
 - Redacts any `scheme://...` URL from error messages via `redactStreamUrls` so Jellyfin `ApiKey` tokens never leak.
-- Applies `startPositionSeconds` once on load, handles unknown-duration containers via position fraction, filters libVLC's synthetic `-1` "Disable" subtitle track so the UI renders its own `Off` option, and accepts self-signed certificate prompts for the configured server.
+- Routes HTTP(S) media and external subtitle fetches through a loopback-only `LocalStreamProxy` backed by OkHttp with redirects disabled and standard TLS certificate validation; libVLC never receives the Jellyfin `ApiKey` directly and never follows upstream redirects.
+- Applies `startPositionSeconds` once on load, handles unknown-duration containers via position fraction, filters libVLC's synthetic `-1` "Disable" subtitle track so the UI renders its own `Off` option, and rejects untrusted certificate prompts by default.
 - Requests display frame-rate matching (`Surface.setFrameRate`) on API 30+ where supported.
 
 ## Stream Resolution & Progress Reporting
@@ -30,5 +31,5 @@ Emulators decode video in software without real HDMI audio paths. Verify these o
 - 4K HEVC remuxes seek in under 2 seconds on LAN.
 - 23.976fps / 24fps content triggers smooth playback without judder.
 - Resume position, watched completion, and Up Next episode transitions sync back to Jellyfin.
-- Self-signed HTTPS certificates play without stalling.
+- Untrusted certificates are rejected; valid HTTPS certificates play cleanly.
 - One hour of playback stays in sync without unbounded memory growth.

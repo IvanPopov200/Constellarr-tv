@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -144,6 +145,7 @@ fun SeriesDetailScreen(
         }
     }
 
+    val sseConnected by sessionManager.sseConnected.collectAsState()
     LaunchedEffect(seriesId, signedIn.connection, signedIn.user, canReadLibrary) {
         if (signedIn.user == null || !canReadLibrary) return@LaunchedEffect
         sessionManager.events.collect { event ->
@@ -159,6 +161,14 @@ fun SeriesDetailScreen(
                 ServerEvent.Resync -> launch { loadSeries(silent = true) }
                 is ServerEvent.Progress, ServerEvent.AccountChanged, ServerEvent.SignedOut -> Unit
             }
+        }
+    }
+
+    LaunchedEffect(seriesId, signedIn.connection, signedIn.user, canReadLibrary, sseConnected) {
+        if (sseConnected || signedIn.user == null || !canReadLibrary) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(15_000L)
+            loadSeries(silent = true)
         }
     }
 

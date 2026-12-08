@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -126,6 +127,7 @@ fun MovieDetailScreen(
         }
     }
 
+    val sseConnected by sessionManager.sseConnected.collectAsState()
     LaunchedEffect(movieId, signedIn.connection, signedIn.user, canReadLibrary) {
         if (signedIn.user == null || !canReadLibrary) return@LaunchedEffect
         sessionManager.events.collect { event ->
@@ -148,6 +150,14 @@ fun MovieDetailScreen(
                 ServerEvent.Resync -> launch { loadMovie(silent = true) }
                 ServerEvent.AccountChanged, ServerEvent.SignedOut -> Unit
             }
+        }
+    }
+
+    LaunchedEffect(movieId, signedIn.connection, signedIn.user, canReadLibrary, sseConnected) {
+        if (sseConnected || signedIn.user == null || !canReadLibrary) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(15_000L)
+            loadMovie(silent = true)
         }
     }
 
