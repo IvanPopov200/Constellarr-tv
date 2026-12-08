@@ -161,23 +161,29 @@ private fun SignedInShell(
     val currentDestination = backStackEntry?.destination
     val contentFocusRequester = remember { FocusRequester() }
     var contentFocusNonce by remember { mutableIntStateOf(0) }
+    var pendingContentFocus by remember { mutableStateOf(false) }
+    var contentHasFocus by remember { mutableStateOf(false) }
 
-    LaunchedEffect(contentFocusNonce) {
-        if (contentFocusNonce == 0) return@LaunchedEffect
+    LaunchedEffect(contentFocusNonce, currentDestination) {
+        if (!pendingContentFocus) return@LaunchedEffect
         withFrameNanos { }
-        val focused = try {
-            contentFocusRequester.requestFocus()
-            true
-        } catch (_: IllegalStateException) {
-            false
-        }
-        if (!focused) {
-            delay(80L)
-            try {
+        repeat(20) {
+            if (!pendingContentFocus || contentHasFocus) {
+                pendingContentFocus = false
+                return@LaunchedEffect
+            }
+            val focused = try {
                 contentFocusRequester.requestFocus()
             } catch (_: IllegalStateException) {
+                false
             }
+            if (focused) {
+                pendingContentFocus = false
+                return@LaunchedEffect
+            }
+            delay(100L)
         }
+        pendingContentFocus = false
     }
 
     val showRail = currentDestination == null ||
@@ -225,6 +231,14 @@ private fun SignedInShell(
             ) {
                 badgeReloadTick++
             }
+        }
+    }
+
+    LaunchedEffect(signedIn.connection, signedIn.user, canDownloads, sseConnected) {
+        if (sseConnected || signedIn.user == null || !canDownloads) return@LaunchedEffect
+        while (true) {
+            delay(15_000L)
+            badgeReloadTick++
         }
     }
 
@@ -276,11 +290,16 @@ private fun SignedInShell(
                 sseConnected = sseConnected,
                 onSelectDestination = { dest ->
                     navigateTop(dest.route)
+                    pendingContentFocus = true
                     contentFocusNonce++
                 },
                 onSelectAccount = {
                     navigateTop(AccountRoute)
+                    pendingContentFocus = true
                     contentFocusNonce++
+                },
+                onRailItemFocused = {
+                    pendingContentFocus = false
                 },
             )
         }
@@ -290,7 +309,11 @@ private fun SignedInShell(
                 .weight(1f)
                 .fillMaxHeight()
                 .focusGroup()
-                .focusRequester(contentFocusRequester),
+                .focusRequester(contentFocusRequester)
+                .onFocusChanged { state ->
+                    contentHasFocus = state.hasFocus
+                    if (state.hasFocus) pendingContentFocus = false
+                },
         ) {
             NavHost(
                 navController = navController,
@@ -458,6 +481,7 @@ private fun TvNavigationRail(
     sseConnected: Boolean,
     onSelectDestination: (TopDestination) -> Unit,
     onSelectAccount: () -> Unit,
+    onRailItemFocused: () -> Unit,
 ) {
     var railHasFocus by remember { mutableStateOf(false) }
     val width by animateDpAsState(
@@ -514,6 +538,7 @@ private fun TvNavigationRail(
                         selected = selectedRoute(destination),
                         expanded = railHasFocus,
                         badgeCount = badgeCount,
+                        onFocused = onRailItemFocused,
                         onClick = { onSelectDestination(destination) },
                     )
                 }
@@ -524,6 +549,7 @@ private fun TvNavigationRail(
                 selected = accountSelected,
                 expanded = railHasFocus,
                 sseConnected = sseConnected,
+                onFocused = onRailItemFocused,
                 onClick = onSelectAccount,
             )
         }
@@ -544,6 +570,7 @@ private fun RailItem(
     selected: Boolean,
     expanded: Boolean,
     badgeCount: Int = 0,
+    onFocused: () -> Unit,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -559,7 +586,10 @@ private fun RailItem(
         modifier = Modifier
             .fillMaxWidth()
             .height(44.dp)
-            .onFocusChanged { focused = it.isFocused },
+            .onFocusChanged { state ->
+                if (!focused && state.isFocused) onFocused()
+                focused = state.isFocused
+            },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (selected) Color.White.copy(alpha = 0.08f) else Color.Transparent,
@@ -635,6 +665,7 @@ private fun AccountRailItem(
     selected: Boolean,
     expanded: Boolean,
     sseConnected: Boolean,
+    onFocused: () -> Unit,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -650,7 +681,10 @@ private fun AccountRailItem(
         modifier = Modifier
             .fillMaxWidth()
             .height(46.dp)
-            .onFocusChanged { focused = it.isFocused },
+            .onFocusChanged { state ->
+                if (!focused && state.isFocused) onFocused()
+                focused = state.isFocused
+            },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (selected) Color.White.copy(alpha = 0.08f) else Color.Transparent,

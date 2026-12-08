@@ -303,7 +303,7 @@ fun MovieDetailScreen(
                 eyebrow = currentMovie.collection.ifBlank { "Movie" },
                 title = title,
                 meta = heroMeta.takeIf { it.isNotBlank() },
-                summary = currentMovie.metadata.plot.takeIf { it.isNotBlank() },
+                summary = null,
                 poster = resolveArtwork(serverUrl, token, currentMovie.metadata.poster, 768),
                 kind = MediaKind.Movie,
                 rating = currentMovie.metadata.rating?.takeIf { it > 0.0 },
@@ -502,9 +502,8 @@ fun MovieDetailScreen(
 internal fun MetadataDetailBlock(
     metadata: TitleMetadata,
     modifier: Modifier = Modifier,
-    showPlot: Boolean = false,
 ) {
-    val hasPlot = showPlot && metadata.plot.isNotBlank()
+    val hasPlot = metadata.plot.isNotBlank()
     val hasGenres = metadata.genres.isNotEmpty()
     val hasDirectors = metadata.directors.isNotEmpty()
     val hasCast = metadata.cast.isNotEmpty()
