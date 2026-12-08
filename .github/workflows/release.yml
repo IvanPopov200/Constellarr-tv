@@ -106,6 +106,10 @@ jobs:
             --stacktrace
 
       - name: Verify signatures and collect release artifacts
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           OUT="${RUNNER_TEMP}/release-artifacts"
           mkdir -p "$OUT"
@@ -116,13 +120,25 @@ jobs:
             echo "Error: apksigner not found under ${ANDROID_HOME}/build-tools" >&2
             exit 1
           fi
+          EXPECTED_SHA256="$(keytool -list -v -keystore "$ANDROID_KEYSTORE_PATH" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" \
+            | awk '/SHA256:/ {gsub(/:/, "", $2); print tolower($2); exit}')"
+          if [ -z "$EXPECTED_SHA256" ]; then
+            echo "Error: could not read SHA-256 certificate fingerprint for alias '${ANDROID_KEY_ALIAS}'." >&2
+            exit 1
+          fi
           for abi in arm64-v8a armeabi-v7a universal; do
             SRC="$(find "$APK_DIR" -maxdepth 1 -name "*${abi}*-release.apk" ! -name "*unsigned*" | head -n 1)"
             if [ -z "$SRC" ]; then
               echo "Error: signed APK for ${abi} was not produced." >&2
               exit 1
             fi
-            "$APKSIGNER" verify --verbose "$SRC"
+            APK_VERIFY="$("$APKSIGNER" verify --verbose --print-certs "$SRC")"
+            echo "$APK_VERIFY"
+            if ! echo "$APK_VERIFY" | grep -qi "SHA-256 digest: ${EXPECTED_SHA256}"; then
+              echo "Error: ${SRC} was not signed with expected alias '${ANDROID_KEY_ALIAS}'." >&2
+              exit 1
+            fi
             cp "$SRC" "$OUT/constellarr-tv-${VER}-${abi}.apk"
           done
           AAB="$(find app/build/outputs/bundle/release -maxdepth 1 -name '*.aab' | head -n 1)"
@@ -130,7 +146,15 @@ jobs:
             echo "Error: release AAB was not produced." >&2
             exit 1
           fi
-          jarsigner -verify -strict "$AAB" >/dev/null
+          AAB_VERIFY="$(jarsigner -verify -strict \
+            -keystore "$ANDROID_KEYSTORE_PATH" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            "$AAB" "$ANDROID_KEY_ALIAS")"
+          echo "$AAB_VERIFY"
+          if ! echo "$AAB_VERIFY" | grep -qx "jar verified."; then
+            echo "Error: ${AAB} failed strict signature verification." >&2
+            exit 1
+          fi
           cp "$AAB" "$OUT/constellarr-tv-${VER}.aab"
           (cd "$OUT" && sha256sum constellarr-tv-* > SHA256SUMS.txt)
           ls -lh "$OUT"
