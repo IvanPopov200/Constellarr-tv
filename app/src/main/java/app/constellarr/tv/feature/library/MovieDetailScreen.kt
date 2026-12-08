@@ -502,8 +502,9 @@ fun MovieDetailScreen(
 internal fun MetadataDetailBlock(
     metadata: TitleMetadata,
     modifier: Modifier = Modifier,
+    showPlot: Boolean = false,
 ) {
-    val hasPlot = metadata.plot.isNotBlank()
+    val hasPlot = showPlot && metadata.plot.isNotBlank()
     val hasGenres = metadata.genres.isNotEmpty()
     val hasDirectors = metadata.directors.isNotEmpty()
     val hasCast = metadata.cast.isNotEmpty()
@@ -520,11 +521,11 @@ internal fun MetadataDetailBlock(
             .padding(ConstellarrSpace.Xl),
         verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
     ) {
+        Text(
+            text = if (hasPlot) "Overview" else "Details",
+            style = ConstellarrType.Heading,
+        )
         if (hasPlot) {
-            Text(
-                text = "Overview",
-                style = ConstellarrType.Heading,
-            )
             Text(
                 text = metadata.plot,
                 style = ConstellarrType.Body.copy(color = ConstellarrColors.Foreground.copy(alpha = 0.88f)),

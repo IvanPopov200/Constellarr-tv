@@ -22,9 +22,6 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -66,12 +63,14 @@ import app.constellarr.tv.core.theme.ConstellarrColors
 import app.constellarr.tv.core.theme.ConstellarrRadius
 import app.constellarr.tv.core.theme.ConstellarrSpace
 import app.constellarr.tv.core.theme.ConstellarrType
+import app.constellarr.tv.core.ui.ConstellarrBrandMark
 import app.constellarr.tv.core.ui.StatusTone
 import app.constellarr.tv.core.ui.TvCallout
 import app.constellarr.tv.core.ui.TvConfirmDialog
 import app.constellarr.tv.core.ui.TvFilterChip
 import app.constellarr.tv.core.ui.TvPrimaryButton
 import app.constellarr.tv.core.ui.TvSecondaryButton
+import app.constellarr.tv.core.ui.tvDpadTextNavigation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -306,22 +305,20 @@ fun ConnectScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(ConstellarrRadius.Lg))
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(ConstellarrRadius.Md))
                             .background(ConstellarrColors.Raised)
-                            .border(1.dp, ConstellarrColors.BorderStrong, RoundedCornerShape(ConstellarrRadius.Lg)),
+                            .border(1.dp, ConstellarrColors.BorderStrong, RoundedCornerShape(ConstellarrRadius.Md)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = ConstellarrColors.Foreground,
+                        ConstellarrBrandMark(
                             modifier = Modifier.size(22.dp),
+                            color = ConstellarrColors.Foreground,
                         )
                     }
                     Text(
                         text = "Constellarr",
-                        style = ConstellarrType.Heading.copy(color = ConstellarrColors.MutedForeground),
+                        style = ConstellarrType.Heading.copy(color = ConstellarrColors.Foreground),
                     )
                 }
 
@@ -599,10 +596,13 @@ private fun TvOnboardingTextField(
     onImeAction: () -> Unit = {},
 ) {
     val fieldShape = RoundedCornerShape(ConstellarrRadius.Md)
+    val focusManager = LocalFocusManager.current
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .tvDpadTextNavigation(focusManager),
         singleLine = true,
         isError = isError,
         textStyle = ConstellarrType.Body,
@@ -645,9 +645,12 @@ private fun TvOnboardingSecretField(
     onImeAction: () -> Unit = {},
 ) {
     val fieldShape = RoundedCornerShape(ConstellarrRadius.Md)
+    val focusManager = LocalFocusManager.current
     OutlinedSecureTextField(
         state = state,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .tvDpadTextNavigation(focusManager),
         textStyle = ConstellarrType.Body,
         label = {
             Text(

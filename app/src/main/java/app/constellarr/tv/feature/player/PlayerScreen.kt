@@ -72,6 +72,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -87,6 +88,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Glow
+import androidx.tv.material3.LocalContentColor as TvLocalContentColor
 import androidx.tv.material3.Surface
 import app.constellarr.tv.core.api.ApiError
 import app.constellarr.tv.core.api.PlaybackApi
@@ -105,6 +107,7 @@ import app.constellarr.tv.core.ui.TvConfirmDialog
 import app.constellarr.tv.core.ui.TvPrimaryButton
 import app.constellarr.tv.core.ui.TvSecondaryButton
 import app.constellarr.tv.core.ui.formatClock
+import app.constellarr.tv.core.ui.tvDpadTextNavigation
 import app.constellarr.tv.player.EngineCallbacks
 import app.constellarr.tv.player.ExternalSubtitle as PlayerExternalSubtitle
 import app.constellarr.tv.player.PlaybackEngineHandle
@@ -1276,10 +1279,12 @@ private fun PlayerIconButton(
         ),
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
+        val contentColor = TvLocalContentColor.current
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
+                tint = contentColor,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -1311,6 +1316,7 @@ private fun PlayerPillButton(
         ),
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
+        val contentColor = TvLocalContentColor.current
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1319,12 +1325,13 @@ private fun PlayerPillButton(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
+                tint = contentColor,
                 modifier = Modifier.size(16.dp),
             )
             Text(
                 text = label,
                 style = ConstellarrType.Label.copy(
-                    color = Color.Unspecified,
+                    color = contentColor,
                     fontWeight = FontWeight.SemiBold,
                 ),
                 maxLines = 1,
@@ -1360,10 +1367,12 @@ private fun PlayerTransportButton(
         ),
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
+        val contentColor = TvLocalContentColor.current
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
+                tint = contentColor,
                 modifier = Modifier.size(iconSize),
             )
         }
@@ -1528,6 +1537,7 @@ private fun JellyfinPasswordDialog(
                 style = ConstellarrType.Body.copy(color = ConstellarrColors.MutedForeground),
             )
 
+            val focusManager = LocalFocusManager.current
             @Suppress("DEPRECATION")
             OutlinedTextField(
                 value = password,
@@ -1552,7 +1562,8 @@ private fun JellyfinPasswordDialog(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .focusRequester(fieldFocus),
+                    .focusRequester(fieldFocus)
+                    .tvDpadTextNavigation(focusManager),
             )
 
             if (!error.isNullOrBlank()) {

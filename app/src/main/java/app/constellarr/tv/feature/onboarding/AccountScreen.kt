@@ -49,6 +49,7 @@ import app.constellarr.tv.core.theme.ConstellarrRadius
 import app.constellarr.tv.core.theme.ConstellarrSpace
 import app.constellarr.tv.core.theme.ConstellarrType
 import app.constellarr.tv.core.ui.StatusTone
+import app.constellarr.tv.core.ui.TvAvatar
 import app.constellarr.tv.core.ui.TvCallout
 import app.constellarr.tv.core.ui.TvConfirmDialog
 import app.constellarr.tv.core.ui.TvGlassPill
@@ -98,7 +99,7 @@ fun AccountScreen(
                 modifier = Modifier
                     .widthIn(max = 760.dp)
                     .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Xl),
+                verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Lg),
             ) {
             Column(verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Xs)) {
                 Text(
@@ -135,38 +136,47 @@ fun AccountScreen(
                     .clip(cardShape)
                     .background(ConstellarrColors.Card)
                     .border(1.dp, ConstellarrColors.Border, cardShape)
-                    .padding(ConstellarrSpace.Xl),
-                verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Lg),
+                    .padding(ConstellarrSpace.Lg),
+                verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm)) {
-                    Text(
-                        text = accountName,
-                        style = ConstellarrType.MediaTitle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
+                ) {
+                    TvAvatar(
+                        name = accountName,
+                        size = 44.dp,
                     )
-                    if (formattedRoles.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-                            verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-                        ) {
-                            formattedRoles.forEach { role ->
-                                TvGlassPill(highlight = true) {
-                                    Text(
-                                        text = role,
-                                        style = ConstellarrType.Caption.copy(
-                                            color = ConstellarrColors.Foreground,
-                                            fontWeight = FontWeight.SemiBold,
-                                        ),
-                                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Xs)) {
+                        Text(
+                            text = accountName,
+                            style = ConstellarrType.MediaTitle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (formattedRoles.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
+                                verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
+                            ) {
+                                formattedRoles.forEach { role ->
+                                    TvGlassPill(highlight = true) {
+                                        Text(
+                                            text = role,
+                                            style = ConstellarrType.Caption.copy(
+                                                color = ConstellarrColors.Foreground,
+                                                fontWeight = FontWeight.SemiBold,
+                                            ),
+                                        )
+                                    }
                                 }
                             }
+                        } else if (user != null) {
+                            Text(
+                                text = "No roles assigned",
+                                style = ConstellarrType.Caption,
+                            )
                         }
-                    } else if (user != null) {
-                        Text(
-                            text = "No roles assigned",
-                            style = ConstellarrType.Caption,
-                        )
                     }
                 }
 
@@ -195,7 +205,7 @@ fun AccountScreen(
                 )
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md)) {
+            Column(verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm)) {
                 Text(
                     text = "Playback",
                     style = ConstellarrType.Heading,
@@ -321,7 +331,7 @@ private fun TvToggleRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(ConstellarrSpace.Xl),
+                .padding(ConstellarrSpace.Lg),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Lg),
         ) {

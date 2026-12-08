@@ -3,14 +3,11 @@ package app.constellarr.tv.navigation
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
@@ -30,20 +26,26 @@ import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -51,15 +53,23 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import androidx.tv.material3.Border
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.Glow
+import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import app.constellarr.tv.core.api.DownloadsApi
 import app.constellarr.tv.core.api.Permissions
 import app.constellarr.tv.core.api.PlaybackTarget
+import app.constellarr.tv.core.api.ServerEvent
 import app.constellarr.tv.core.session.SessionManager
 import app.constellarr.tv.core.session.SessionState
 import app.constellarr.tv.core.theme.ConstellarrColors
 import app.constellarr.tv.core.theme.ConstellarrRadius
 import app.constellarr.tv.core.theme.ConstellarrSpace
 import app.constellarr.tv.core.theme.ConstellarrType
+import app.constellarr.tv.core.ui.ConstellarrBrandMark
+import app.constellarr.tv.core.ui.TvAvatar
 import app.constellarr.tv.feature.downloads.DownloadsScreen
 import app.constellarr.tv.feature.explore.ExploreScreen
 import app.constellarr.tv.feature.explore.ExploreTitleScreen
@@ -72,6 +82,10 @@ import app.constellarr.tv.feature.onboarding.AccountScreen
 import app.constellarr.tv.feature.onboarding.ConnectScreen
 import app.constellarr.tv.feature.player.PlayerScreen
 import app.constellarr.tv.feature.search.SearchScreen
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 
 private enum class TopDestination(
     val label: String,
@@ -84,6 +98,8 @@ private enum class TopDestination(
     Explore("Explore", Icons.Rounded.Explore, ExploreRoute),
     Downloads("Downloads", Icons.Rounded.Download, DownloadsRoute),
 }
+
+private val ACTIVE_DOWNLOAD_STATES = setOf("queued", "downloading", "verifying", "repairing", "extracting", "metadata", "checking")
 
 @Composable
 fun ConstellarrTvRoot(
@@ -143,6 +159,26 @@ private fun SignedInShell(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
+    val contentFocusRequester = remember { FocusRequester() }
+    var contentFocusNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(contentFocusNonce) {
+        if (contentFocusNonce == 0) return@LaunchedEffect
+        withFrameNanos { }
+        val focused = try {
+            contentFocusRequester.requestFocus()
+            true
+        } catch (_: IllegalStateException) {
+            false
+        }
+        if (!focused) {
+            delay(80L)
+            try {
+                contentFocusRequester.requestFocus()
+            } catch (_: IllegalStateException) {
+            }
+        }
+    }
 
     val showRail = currentDestination == null ||
         currentDestination.hasRoute<HomeRoute>() ||
@@ -157,6 +193,40 @@ private fun SignedInShell(
         sessionManager.can(Permissions.REQUESTS_READ) ||
         sessionManager.can(Permissions.REQUESTS_WRITE)
     val canDownloads = signedIn.user == null || sessionManager.can(Permissions.DOWNLOADS_READ)
+
+    var activeDownloadCount by remember(signedIn.connection) { mutableIntStateOf(0) }
+    var badgeReloadTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(signedIn.connection, signedIn.user, canDownloads, badgeReloadTick) {
+        if (signedIn.user == null || !canDownloads) {
+            activeDownloadCount = 0
+            return@LaunchedEffect
+        }
+        try {
+            val (usenet, torrents) = coroutineScope {
+                val u = async { DownloadsApi.listDownloads(signedIn.api) }
+                val t = async { DownloadsApi.listTorrents(signedIn.api) }
+                u.await() to t.await()
+            }
+            activeDownloadCount = usenet.count { it.status in ACTIVE_DOWNLOAD_STATES } +
+                torrents.count { it.status in ACTIVE_DOWNLOAD_STATES }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Badge is advisory; keep last count on transient failures.
+        }
+    }
+
+    LaunchedEffect(signedIn.connection, canDownloads) {
+        if (!canDownloads) return@LaunchedEffect
+        sessionManager.events.collect { event ->
+            if (event is ServerEvent.Resync ||
+                (event is ServerEvent.TopicChanged && (event.topic == "downloads" || event.topic == "torrents"))
+            ) {
+                badgeReloadTick++
+            }
+        }
+    }
 
     val visibleDestinations = remember(canExplore, canDownloads) {
         buildList {
@@ -200,15 +270,28 @@ private fun SignedInShell(
                         TopDestination.Downloads -> currentDestination?.hasRoute<DownloadsRoute>() == true
                     }
                 },
+                downloadsBadgeCount = activeDownloadCount,
                 accountSelected = currentDestination?.hasRoute<AccountRoute>() == true,
                 accountLabel = signedIn.user?.name?.takeIf { it.isNotBlank() } ?: "Account",
                 sseConnected = sseConnected,
-                onSelectDestination = { navigateTop(it.route) },
-                onSelectAccount = { navigateTop(AccountRoute) },
+                onSelectDestination = { dest ->
+                    navigateTop(dest.route)
+                    contentFocusNonce++
+                },
+                onSelectAccount = {
+                    navigateTop(AccountRoute)
+                    contentFocusNonce++
+                },
             )
         }
 
-        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .focusGroup()
+                .focusRequester(contentFocusRequester),
+        ) {
             NavHost(
                 navController = navController,
                 startDestination = HomeRoute,
@@ -369,6 +452,7 @@ private fun SignedInShell(
 private fun TvNavigationRail(
     destinations: List<TopDestination>,
     selectedRoute: (TopDestination) -> Boolean,
+    downloadsBadgeCount: Int,
     accountSelected: Boolean,
     accountLabel: String,
     sseConnected: Boolean,
@@ -377,7 +461,7 @@ private fun TvNavigationRail(
 ) {
     var railHasFocus by remember { mutableStateOf(false) }
     val width by animateDpAsState(
-        targetValue = if (railHasFocus) 224.dp else 76.dp,
+        targetValue = if (railHasFocus) 232.dp else 72.dp,
         label = "tvRailWidth",
     )
 
@@ -398,29 +482,21 @@ private fun TvNavigationRail(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = ConstellarrSpace.Sm, vertical = ConstellarrSpace.Xs),
+                    .padding(horizontal = 12.dp, vertical = ConstellarrSpace.Xs),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(ConstellarrRadius.Md))
-                        .background(ConstellarrColors.Card)
-                        .border(1.dp, ConstellarrColors.BorderStrong, RoundedCornerShape(ConstellarrRadius.Md)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(ConstellarrColors.Signal),
-                    )
-                }
+                ConstellarrBrandMark(
+                    modifier = Modifier.size(22.dp),
+                    color = ConstellarrColors.Foreground,
+                )
                 if (railHasFocus) {
                     Text(
                         text = "Constellarr",
-                        style = ConstellarrType.Section.copy(fontWeight = FontWeight.Bold),
+                        style = ConstellarrType.Section.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.3).sp,
+                        ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -428,25 +504,26 @@ private fun TvNavigationRail(
             }
 
             Column(
-                verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 destinations.forEach { destination ->
+                    val badgeCount = if (destination == TopDestination.Downloads) downloadsBadgeCount else 0
                     RailItem(
                         icon = destination.icon,
                         label = destination.label,
                         selected = selectedRoute(destination),
                         expanded = railHasFocus,
+                        badgeCount = badgeCount,
                         onClick = { onSelectDestination(destination) },
                     )
                 }
             }
 
-            RailItem(
-                icon = Icons.Rounded.AccountCircle,
-                label = accountLabel,
+            AccountRailItem(
+                name = accountLabel,
                 selected = accountSelected,
                 expanded = railHasFocus,
-                statusDotColor = if (sseConnected) ConstellarrColors.Success else ConstellarrColors.Signal,
+                sseConnected = sseConnected,
                 onClick = onSelectAccount,
             )
         }
@@ -466,68 +543,160 @@ private fun RailItem(
     label: String,
     selected: Boolean,
     expanded: Boolean,
-    statusDotColor: Color? = null,
+    badgeCount: Int = 0,
     onClick: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(ConstellarrRadius.Lg)
-    val background = when {
-        focused -> ConstellarrColors.Primary
-        selected -> ConstellarrColors.Raised
-        else -> Color.Transparent
-    }
+    val shape = RoundedCornerShape(ConstellarrRadius.Md)
     val contentColor = when {
         focused -> ConstellarrColors.PrimaryForeground
         selected -> ConstellarrColors.Foreground
         else -> ConstellarrColors.MutedForeground
     }
-    val border = if (selected && !focused) {
-        BorderStroke(1.dp, ConstellarrColors.BorderStrong)
-    } else {
-        null
+
+    Surface(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .onFocusChanged { focused = it.isFocused },
+        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (selected) Color.White.copy(alpha = 0.08f) else Color.Transparent,
+            contentColor = contentColor,
+            focusedContainerColor = ConstellarrColors.Primary,
+            focusedContentColor = ConstellarrColors.PrimaryForeground,
+            pressedContainerColor = ConstellarrColors.Primary.copy(alpha = 0.85f),
+            pressedContentColor = ConstellarrColors.PrimaryForeground,
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f, pressedScale = 0.98f),
+        border = ClickableSurfaceDefaults.border(
+            border = if (selected) {
+                Border(BorderStroke(1.dp, ConstellarrColors.Border), shape = shape)
+            } else {
+                Border.None
+            },
+            focusedBorder = Border(BorderStroke(2.dp, Color.White), shape = shape),
+        ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
+        ) {
+            Box {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = contentColor,
+                    modifier = Modifier.size(20.dp),
+                )
+                if (!expanded && badgeCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .align(Alignment.TopEnd)
+                            .clip(CircleShape)
+                            .background(ConstellarrColors.Signal),
+                    )
+                }
+            }
+            if (expanded) {
+                Text(
+                    text = label,
+                    style = ConstellarrType.Label.copy(
+                        color = contentColor,
+                        fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (badgeCount > 0) {
+                    Text(
+                        text = badgeCount.toString(),
+                        style = ConstellarrType.Figures.copy(
+                            color = if (focused) ConstellarrColors.PrimaryForeground else ConstellarrColors.Signal,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountRailItem(
+    name: String,
+    selected: Boolean,
+    expanded: Boolean,
+    sseConnected: Boolean,
+    onClick: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(ConstellarrRadius.Md)
+    val contentColor = when {
+        focused -> ConstellarrColors.PrimaryForeground
+        selected -> ConstellarrColors.Foreground
+        else -> ConstellarrColors.MutedForeground
     }
 
-    Row(
+    Surface(
+        onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
             .height(46.dp)
-            .clip(shape)
-            .background(background)
-            .then(if (border != null) Modifier.border(border, shape) else Modifier)
-            .onFocusChanged { focused = it.isFocused }
-            .focusable()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
+            .onFocusChanged { focused = it.isFocused },
+        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (selected) Color.White.copy(alpha = 0.08f) else Color.Transparent,
+            contentColor = contentColor,
+            focusedContainerColor = ConstellarrColors.Primary,
+            focusedContentColor = ConstellarrColors.PrimaryForeground,
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f, pressedScale = 0.98f),
+        border = ClickableSurfaceDefaults.border(
+            focusedBorder = Border(BorderStroke(2.dp, Color.White), shape = shape),
+        ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
-        Box {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = contentColor,
-                modifier = Modifier.size(22.dp),
-            )
-            if (statusDotColor != null) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
+        ) {
+            Box {
+                TvAvatar(
+                    name = name,
+                    size = 28.dp,
+                    containerColor = if (focused) ConstellarrColors.PrimaryForeground.copy(alpha = 0.14f) else ConstellarrColors.Raised,
+                    contentColor = contentColor,
+                )
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(8.dp)
                         .align(Alignment.BottomEnd)
                         .clip(CircleShape)
-                        .background(statusDotColor),
+                        .background(if (sseConnected) ConstellarrColors.Success else ConstellarrColors.Signal),
                 )
             }
-        }
-        if (expanded) {
-            Text(
-                text = label,
-                style = ConstellarrType.Label.copy(
-                    color = contentColor,
-                    fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (expanded) {
+                Text(
+                    text = name,
+                    style = ConstellarrType.Label.copy(
+                        color = contentColor,
+                        fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

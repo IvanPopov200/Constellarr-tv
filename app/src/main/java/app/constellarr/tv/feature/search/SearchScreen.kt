@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import app.constellarr.tv.core.api.ApiError
@@ -65,6 +66,7 @@ import app.constellarr.tv.core.ui.TvErrorState
 import app.constellarr.tv.core.ui.TvMediaRail
 import app.constellarr.tv.core.ui.TvPosterCard
 import app.constellarr.tv.core.ui.TvSecondaryButton
+import app.constellarr.tv.core.ui.tvDpadTextNavigation
 import app.constellarr.tv.core.ui.TvSkeletonPosterRail
 import app.constellarr.tv.core.ui.resolveArtwork
 import kotlinx.coroutines.CancellationException
@@ -276,6 +278,7 @@ fun SearchScreen(
                     style = ConstellarrType.PageTitle,
                 )
 
+                val focusManager = LocalFocusManager.current
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -287,7 +290,9 @@ fun SearchScreen(
                             voiceNotice = null
                             queryText = it
                         },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .tvDpadTextNavigation(focusManager),
                         singleLine = true,
                         textStyle = ConstellarrType.Body.copy(color = ConstellarrColors.Foreground),
                         placeholder = {
