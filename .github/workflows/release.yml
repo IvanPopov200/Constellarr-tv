@@ -1,0 +1,177 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout requested tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDKMANAGER="$(find "${ANDROID_HOME}/cmdline-tools" -maxdepth 3 -name sdkmanager | sort -V | tail -n 1)"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Resolve and validate release tag
+        id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "Error: tag '${TAG}' does not exist in this repository." >&2
+            exit 1
+          fi
+          TAG_SHA="$(git rev-list -n 1 "refs/tags/${TAG}")"
+          HEAD_SHA="$(git rev-parse HEAD)"
+          if [ "$TAG_SHA" != "$HEAD_SHA" ]; then
+            echo "Error: HEAD (${HEAD_SHA}) does not match tag '${TAG}' (${TAG_SHA})." >&2
+            exit 1
+          fi
+          VERSION_NAME="${TAG#v}"
+          VERSION_CODE="$(git rev-list --count "$TAG_SHA")"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Validate and prepare signing keystore
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=""
+          [ -z "$KEYSTORE_B64" ] && missing="${missing} ANDROID_KEYSTORE_BASE64"
+          [ -z "$KEYSTORE_PASSWORD" ] && missing="${missing} ANDROID_KEYSTORE_PASSWORD"
+          [ -z "$KEY_ALIAS" ] && missing="${missing} ANDROID_KEY_ALIAS"
+          [ -z "$KEY_PASSWORD" ] && missing="${missing} ANDROID_KEY_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "Error: release signing secrets are required before publishing:${missing}" >&2
+            exit 1
+          fi
+          KEYSTORE_PATH="${RUNNER_TEMP}/release.keystore"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_PATH"
+          echo "keystore_path=${KEYSTORE_PATH}" >> "$GITHUB_OUTPUT"
+
+      - name: Run checks
+        run: ./gradlew testDebugUnitTest lintDebug --stacktrace
+
+      - name: Build signed release APKs (ABI-split + universal)
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew assembleRelease \
+            -PsplitApks=true \
+            -PversionName="${{ steps.version.outputs.version_name }}" \
+            -PversionCode="${{ steps.version.outputs.version_code }}" \
+            --stacktrace
+
+      - name: Build signed release Android App Bundle (Play Store ready)
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew bundleRelease \
+            -PsplitApks=false \
+            -PversionName="${{ steps.version.outputs.version_name }}" \
+            -PversionCode="${{ steps.version.outputs.version_code }}" \
+            --stacktrace
+
+      - name: Verify signatures and collect release artifacts
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          OUT="${RUNNER_TEMP}/release-artifacts"
+          mkdir -p "$OUT"
+          VER="${{ steps.version.outputs.version_name }}"
+          APK_DIR="app/build/outputs/apk/release"
+          APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n 1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "Error: apksigner not found under ${ANDROID_HOME}/build-tools" >&2
+            exit 1
+          fi
+          EXPECTED_SHA256="$(keytool -list -v -keystore "$ANDROID_KEYSTORE_PATH" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" \
+            | awk '/SHA256:/ {gsub(/:/, "", $2); print tolower($2); exit}')"
+          if [ -z "$EXPECTED_SHA256" ]; then
+            echo "Error: could not read SHA-256 certificate fingerprint for alias '${ANDROID_KEY_ALIAS}'." >&2
+            exit 1
+          fi
+          for abi in arm64-v8a armeabi-v7a universal; do
+            SRC="$(find "$APK_DIR" -maxdepth 1 -name "*${abi}*-release.apk" ! -name "*unsigned*" | head -n 1)"
+            if [ -z "$SRC" ]; then
+              echo "Error: signed APK for ${abi} was not produced." >&2
+              exit 1
+            fi
+            APK_VERIFY="$("$APKSIGNER" verify --verbose --print-certs "$SRC")"
+            echo "$APK_VERIFY"
+            if ! echo "$APK_VERIFY" | grep -qi "SHA-256 digest: ${EXPECTED_SHA256}"; then
+              echo "Error: ${SRC} was not signed with expected alias '${ANDROID_KEY_ALIAS}'." >&2
+              exit 1
+            fi
+            cp "$SRC" "$OUT/constellarr-tv-${VER}-${abi}.apk"
+          done
+          AAB="$(find app/build/outputs/bundle/release -maxdepth 1 -name '*.aab' | head -n 1)"
+          if [ -z "$AAB" ]; then
+            echo "Error: release AAB was not produced." >&2
+            exit 1
+          fi
+          AAB_VERIFY="$(jarsigner -verify -strict \
+            -keystore "$ANDROID_KEYSTORE_PATH" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            "$AAB" "$ANDROID_KEY_ALIAS")"
+          echo "$AAB_VERIFY"
+          if ! echo "$AAB_VERIFY" | grep -qx "jar verified."; then
+            echo "Error: ${AAB} failed strict signature verification." >&2
+            exit 1
+          fi
+          cp "$AAB" "$OUT/constellarr-tv-${VER}.aab"
+          (cd "$OUT" && sha256sum constellarr-tv-* > SHA256SUMS.txt)
+          ls -lh "$OUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          OUT="${RUNNER_TEMP}/release-artifacts"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$OUT"/* --clobber
+          else
+            gh release create "$TAG" "$OUT"/* \
+              --title "Constellarr TV ${TAG}" \
+              --generate-notes
+          fi
