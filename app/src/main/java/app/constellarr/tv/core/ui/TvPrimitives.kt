@@ -218,7 +218,7 @@ fun TvPrimaryButton(
         modifier = modifier,
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = ConstellarrColors.Primary,
+            containerColor = Color(0xFFE4E4E7),
             contentColor = ConstellarrColors.PrimaryForeground,
             focusedContainerColor = Color.White,
             focusedContentColor = ConstellarrColors.PrimaryForeground,
@@ -227,15 +227,19 @@ fun TvPrimaryButton(
             disabledContainerColor = ConstellarrColors.Primary.copy(alpha = 0.35f),
             disabledContentColor = ConstellarrColors.PrimaryForeground.copy(alpha = 0.65f),
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = FocusScale, pressedScale = 0.98f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f, pressedScale = 0.98f),
         border = ClickableSurfaceDefaults.border(
             focusedBorder = Border(
-                border = BorderStroke(FocusBorderWidth, ConstellarrColors.Foreground),
-                inset = 2.dp,
+                border = BorderStroke(2.dp, Color.White),
                 shape = shape,
             ),
         ),
-        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+        glow = ClickableSurfaceDefaults.glow(
+            focusedGlow = Glow(
+                elevationColor = Color.White.copy(alpha = 0.28f),
+                elevation = 12.dp,
+            ),
+        ),
     ) {
         Box(
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
@@ -601,42 +605,35 @@ fun TvPosterCard(
                         error = { PosterFallbackCard(title = title, kind = kind) },
                     )
 
-                    if (inLibrary || (rating != null && rating > 0.0)) {
-                        Row(
+                    if (rating != null && rating > 0.0) {
+                        Box(
                             modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .fillMaxWidth()
+                                .align(Alignment.TopEnd)
                                 .padding(8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top,
                         ) {
-                            if (inLibrary) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(ConstellarrColors.GlassBackground)
-                                        .border(
-                                            1.dp,
-                                            ConstellarrColors.Success.copy(alpha = 0.5f),
-                                            CircleShape,
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "In library",
-                                        tint = ConstellarrColors.Success,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
-                            } else {
-                                Spacer(modifier = Modifier.size(1.dp))
-                            }
+                            TvRatingPill(rating = rating)
+                        }
+                    }
 
-                            if (rating != null && rating > 0.0) {
-                                TvRatingPill(rating = rating)
-                            }
+                    if (inLibrary) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(
+                                    end = 8.dp,
+                                    bottom = if (progress != null) 14.dp else 8.dp,
+                                )
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(ConstellarrColors.Success),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "In library",
+                                tint = ConstellarrColors.Background,
+                                modifier = Modifier.size(14.dp),
+                            )
                         }
                     }
 
@@ -722,8 +719,8 @@ fun TvWatchCard(
     Surface(
         onClick = onClick,
         modifier = modifier
-            .width(300.dp)
-            .height(128.dp)
+            .width(308.dp)
+            .height(114.dp)
             .onFocusChanged { state ->
                 val nowFocused = state.isFocused
                 if (nowFocused && !isFocused) {
@@ -781,8 +778,8 @@ fun TvWatchCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .width(64.dp)
-                        .height(96.dp)
+                        .width(56.dp)
+                        .height(84.dp)
                         .clip(miniPosterShape)
                         .border(1.dp, ConstellarrColors.BorderStrong, miniPosterShape),
                 ) {
@@ -832,19 +829,16 @@ fun TvWatchCard(
 
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
-                        .background(
-                            if (isFocused) ConstellarrColors.Primary else ConstellarrColors.GlassBackground,
-                        )
-                        .border(1.dp, ConstellarrColors.GlassBorder, CircleShape),
+                        .background(ConstellarrColors.Primary),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = "Play",
-                        tint = if (isFocused) ConstellarrColors.PrimaryForeground else ConstellarrColors.Foreground,
-                        modifier = Modifier.size(20.dp),
+                        tint = ConstellarrColors.PrimaryForeground,
+                        modifier = Modifier.size(19.dp),
                     )
                 }
             }
@@ -876,7 +870,7 @@ fun TvHeroBanner(
     progress: Float? = null,
     primaryAction: (@Composable () -> Unit)? = null,
     secondaryAction: (@Composable () -> Unit)? = null,
-    height: Dp = 360.dp,
+    height: Dp = 336.dp,
     modifier: Modifier = Modifier,
 ) {
     Box(

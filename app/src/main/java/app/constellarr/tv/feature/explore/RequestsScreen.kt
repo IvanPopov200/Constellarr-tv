@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,6 +76,7 @@ import app.constellarr.tv.core.ui.TvSkeletonRows
 import app.constellarr.tv.core.ui.TvStatusPill
 import app.constellarr.tv.core.ui.formatRelativeOrDate
 import app.constellarr.tv.core.ui.resolveArtwork
+import app.constellarr.tv.core.ui.tvDpadTextNavigation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -637,10 +639,13 @@ private fun RequestActionDialog(
             }
 
             if (declining) {
+                val focusManager = LocalFocusManager.current
                 OutlinedTextField(
                     value = declineReason,
                     onValueChange = { declineReason = it },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvDpadTextNavigation(focusManager),
                     singleLine = true,
                     label = {
                         Text(

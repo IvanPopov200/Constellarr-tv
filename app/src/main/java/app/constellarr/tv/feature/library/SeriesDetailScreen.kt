@@ -355,7 +355,7 @@ fun SeriesDetailScreen(
                 eyebrow = "TV Series",
                 title = title,
                 meta = heroMeta.takeIf { it.isNotBlank() },
-                summary = currentSeries.metadata.plot.takeIf { it.isNotBlank() },
+                summary = null,
                 poster = resolveArtwork(serverUrl, token, currentSeries.metadata.poster, 768),
                 kind = MediaKind.Tv,
                 rating = currentSeries.metadata.rating?.takeIf { it > 0.0 },

@@ -303,7 +303,7 @@ fun MovieDetailScreen(
                 eyebrow = currentMovie.collection.ifBlank { "Movie" },
                 title = title,
                 meta = heroMeta.takeIf { it.isNotBlank() },
-                summary = currentMovie.metadata.plot.takeIf { it.isNotBlank() },
+                summary = null,
                 poster = resolveArtwork(serverUrl, token, currentMovie.metadata.poster, 768),
                 kind = MediaKind.Movie,
                 rating = currentMovie.metadata.rating?.takeIf { it > 0.0 },
@@ -520,11 +520,11 @@ internal fun MetadataDetailBlock(
             .padding(ConstellarrSpace.Xl),
         verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
     ) {
+        Text(
+            text = if (hasPlot) "Overview" else "Details",
+            style = ConstellarrType.Heading,
+        )
         if (hasPlot) {
-            Text(
-                text = "Overview",
-                style = ConstellarrType.Heading,
-            )
             Text(
                 text = metadata.plot,
                 style = ConstellarrType.Body.copy(color = ConstellarrColors.Foreground.copy(alpha = 0.88f)),

@@ -1,8 +1,10 @@
 package app.constellarr.tv.core.theme
 
+import androidx.compose.material3.LocalContentColor as M3LocalContentColor
 import androidx.compose.material3.MaterialTheme as M3Theme
 import androidx.compose.material3.darkColorScheme as m3DarkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.darkColorScheme
 
@@ -47,9 +49,11 @@ private val M3DarkColorScheme = m3DarkColorScheme(
 @Composable
 fun ConstellarrTvTheme(content: @Composable () -> Unit) {
     M3Theme(colorScheme = M3DarkColorScheme) {
-        MaterialTheme(
-            colorScheme = TvDarkColorScheme,
-            content = content,
-        )
+        MaterialTheme(colorScheme = TvDarkColorScheme) {
+            CompositionLocalProvider(
+                M3LocalContentColor provides ConstellarrColors.Foreground,
+                content = content,
+            )
+        }
     }
 }
