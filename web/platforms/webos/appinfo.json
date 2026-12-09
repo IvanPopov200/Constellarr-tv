@@ -1,0 +1,22 @@
+{
+  "id": "app.constellarr.tv",
+  "version": "0.1.0",
+  "vendor": "Constellarr",
+  "type": "web",
+  "main": "index.html",
+  "title": "Constellarr TV",
+  "icon": "assets/icon-80.png",
+  "largeIcon": "assets/icon-130.png",
+  "bgImage": "assets/bg-1920x1080.png",
+  "splashBackground": "assets/bg-1920x1080.png",
+  "iconColor": "#0A0A0B",
+  "bgColor": "#0A0A0B",
+  "resolution": "1920x1080",
+  "disableBackHistoryAPI": true,
+  "handlesRelaunch": true,
+  "supportTouchMode": "none",
+  "requiredACG": [],
+  "accessibility": {
+    "supportsAudioGuidance": false
+  }
+}

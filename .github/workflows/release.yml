@@ -15,26 +15,18 @@ permissions:
   contents: write
 
 jobs:
-  build-and-publish:
+  resolve-version:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version_name: ${{ steps.version.outputs.version_name }}
+      version_code: ${{ steps.version.outputs.version_code }}
     steps:
       - name: Checkout requested tag
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           fetch-depth: 0
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - name: Accept Android SDK licenses
-        run: |
-          SDKMANAGER="$(find "${ANDROID_HOME}/cmdline-tools" -maxdepth 3 -name sdkmanager | sort -V | tail -n 1)"
-          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-
-      - uses: gradle/actions/setup-gradle@v4
 
       - name: Resolve and validate release tag
         id: version
@@ -57,6 +49,27 @@ jobs:
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+
+  build-android:
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout requested tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.resolve-version.outputs.tag }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDKMANAGER="$(find "${ANDROID_HOME}/cmdline-tools" -maxdepth 3 -name sdkmanager | sort -V | tail -n 1)"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+
+      - uses: gradle/actions/setup-gradle@v4
 
       - name: Validate and prepare signing keystore
         id: signing
@@ -91,8 +104,8 @@ jobs:
         run: |
           ./gradlew assembleRelease \
             -PsplitApks=true \
-            -PversionName="${{ steps.version.outputs.version_name }}" \
-            -PversionCode="${{ steps.version.outputs.version_code }}" \
+            -PversionName="${{ needs.resolve-version.outputs.version_name }}" \
+            -PversionCode="${{ needs.resolve-version.outputs.version_code }}" \
             --stacktrace
 
       - name: Build signed release Android App Bundle (Play Store ready)
@@ -104,19 +117,19 @@ jobs:
         run: |
           ./gradlew bundleRelease \
             -PsplitApks=false \
-            -PversionName="${{ steps.version.outputs.version_name }}" \
-            -PversionCode="${{ steps.version.outputs.version_code }}" \
+            -PversionName="${{ needs.resolve-version.outputs.version_name }}" \
+            -PversionCode="${{ needs.resolve-version.outputs.version_code }}" \
             --stacktrace
 
-      - name: Verify signatures and collect release artifacts
+      - name: Verify signatures and collect Android artifacts
         env:
           ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          OUT="${RUNNER_TEMP}/release-artifacts"
+          OUT="${RUNNER_TEMP}/android-artifacts"
           mkdir -p "$OUT"
-          VER="${{ steps.version.outputs.version_name }}"
+          VER="${{ needs.resolve-version.outputs.version_name }}"
           APK_DIR="app/build/outputs/apk/release"
           APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n 1)"
           if [ -z "$APKSIGNER" ]; then
@@ -159,14 +172,187 @@ jobs:
             exit 1
           fi
           cp "$AAB" "$OUT/constellarr-tv-${VER}.aab"
-          (cd "$OUT" && sha256sum constellarr-tv-* > SHA256SUMS.txt)
+          ls -lh "$OUT"
+
+      - name: Upload Android release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-artifacts
+          path: ${{ runner.temp }}/android-artifacts/*
+          if-no-files-found: error
+          retention-days: 1
+
+  build-web-tv:
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout requested tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.resolve-version.outputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Run web TV checks and builds
+        working-directory: web
+        env:
+          VITE_APP_VERSION: ${{ needs.resolve-version.outputs.version_name }}
+        run: npm run check
+
+      - name: Install webOS packaging CLI
+        run: npm install -g @webos-tools/cli
+
+      - name: Package LG webOS store and full .ipk builds
+        working-directory: web
+        env:
+          VER: ${{ needs.resolve-version.outputs.version_name }}
+        run: |
+          VITE_APP_VERSION="$VER" npm run build:webos:store
+          node platforms/webos/package.mjs --flavor store --version "$VER"
+          VITE_APP_VERSION="$VER" npm run build:webos:full
+          node platforms/webos/package.mjs --flavor full --version "$VER"
+
+      - name: Package Samsung Tizen store and full .wgt builds
+        working-directory: web
+        env:
+          VER: ${{ needs.resolve-version.outputs.version_name }}
+        run: |
+          VITE_APP_VERSION="$VER" npm run build:tizen:store
+          node platforms/tizen/package.mjs --flavor store --version "$VER"
+          VITE_APP_VERSION="$VER" npm run build:tizen:full
+          node platforms/tizen/package.mjs --flavor full --version "$VER"
+
+      - name: Sign Samsung Tizen store .wgt via Tizen CLI Docker (if configured)
+        env:
+          VER: ${{ needs.resolve-version.outputs.version_name }}
+          TIZEN_AUTHOR_P12_BASE64: ${{ secrets.TIZEN_AUTHOR_P12_BASE64 }}
+          TIZEN_DISTRIBUTOR_P12_BASE64: ${{ secrets.TIZEN_DISTRIBUTOR_P12_BASE64 }}
+          TIZEN_CERT_PASSWORD: ${{ secrets.TIZEN_CERT_PASSWORD }}
+          TIZEN_PROFILES_XML_BASE64: ${{ secrets.TIZEN_PROFILES_XML_BASE64 }}
+        run: |
+          SEMVER="$(printf '%s' "$VER" | sed -E 's/^v?([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
+          [ -z "$SEMVER" ] && SEMVER="0.1.0"
+
+          if [ -n "$TIZEN_AUTHOR_P12_BASE64" ] && \
+             [ -n "$TIZEN_DISTRIBUTOR_P12_BASE64" ] && \
+             [ -n "$TIZEN_CERT_PASSWORD" ] && \
+             [ -n "$TIZEN_PROFILES_XML_BASE64" ]; then
+            CERT_DIR="${RUNNER_TEMP}/tizen-certs"
+            SIGNED_OUT="${RUNNER_TEMP}/tizen-signed"
+            STAGE_DIR="${GITHUB_WORKSPACE}/web/build/tizen-store-stage"
+            trap 'rm -rf "$CERT_DIR" "$SIGNED_OUT"' EXIT
+            mkdir -p "$CERT_DIR" "$SIGNED_OUT"
+            chmod 700 "$CERT_DIR"
+
+            printf '%s' "$TIZEN_AUTHOR_P12_BASE64" | base64 --decode > "${CERT_DIR}/author.p12"
+            printf '%s' "$TIZEN_DISTRIBUTOR_P12_BASE64" | base64 --decode > "${CERT_DIR}/distributor.p12"
+            printf '%s' "$TIZEN_PROFILES_XML_BASE64" | base64 --decode > "${CERT_DIR}/profiles.xml"
+            chmod 600 "${CERT_DIR}/author.p12" "${CERT_DIR}/distributor.p12" "${CERT_DIR}/profiles.xml"
+
+            PROFILE_NAME="$(sed -n 's/.*<profile[^>]*name="\([^"]*\)".*/\1/p' "${CERT_DIR}/profiles.xml" | head -n 1)"
+            [ -z "$PROFILE_NAME" ] && PROFILE_NAME="constellarr-store"
+
+            docker run --rm --user root \
+              -e TIZEN_CERT_PASSWORD \
+              -e TIZEN_PROFILE_NAME="$PROFILE_NAME" \
+              -v "${CERT_DIR}:/certs:ro" \
+              -v "${STAGE_DIR}:/stage:ro" \
+              -v "${SIGNED_OUT}:/out" \
+              vitalets/docker-tizen-webos-sdk:latest \
+              bash -euo pipefail -c '
+                cp -a /stage /tmp/stage
+                tizen cli-config -g "default.profiles.path=/certs/profiles.xml"
+                if ! tizen package -t wgt -s "$TIZEN_PROFILE_NAME" -o /out -- /tmp/stage; then
+                  rm -f /out/*.wgt
+                  tizen cli-config -g "default.profiles.path=/tmp/ci-profiles.xml"
+                  tizen security-profiles add \
+                    -n "$TIZEN_PROFILE_NAME" \
+                    -a /certs/author.p12 -p "$TIZEN_CERT_PASSWORD" \
+                    -d /certs/distributor.p12 -dp "$TIZEN_CERT_PASSWORD"
+                  tizen package -t wgt -s "$TIZEN_PROFILE_NAME" -o /out -- /tmp/stage
+                fi
+                chmod 644 /out/*.wgt
+              '
+
+            SIGNED_SRC="$(find "$SIGNED_OUT" -maxdepth 1 -name '*.wgt' | head -n 1)"
+            if [ -z "$SIGNED_SRC" ]; then
+              echo "Error: Tizen CLI Docker did not produce a signed .wgt archive." >&2
+              exit 1
+            fi
+            WGT_LIST="$(unzip -l "$SIGNED_SRC")"
+            if ! echo "$WGT_LIST" | grep -q "author-signature.xml" || ! echo "$WGT_LIST" | grep -q "signature1.xml"; then
+              echo "Error: Signed Tizen .wgt is missing author-signature.xml or signature1.xml." >&2
+              exit 1
+            fi
+
+            FINAL_SIGNED="${GITHUB_WORKSPACE}/web/build/tizen/constellarr-tv-${SEMVER}-tizen-store.wgt"
+            cp "$SIGNED_SRC" "$FINAL_SIGNED"
+            rm -f "${GITHUB_WORKSPACE}/web/build/tizen/constellarr-tv-${SEMVER}-tizen-store-unsigned.wgt"
+            echo "Signed Tizen store package verified: $(basename "$FINAL_SIGNED")"
+          else
+            echo "::notice::Tizen signing secrets not configured; publishing constellarr-tv-${SEMVER}-tizen-store-unsigned.wgt."
+          fi
+
+      - name: Collect web TV release artifacts
+        run: |
+          OUT="${RUNNER_TEMP}/web-tv-artifacts"
+          mkdir -p "$OUT"
+          cp web/build/webos/constellarr-tv-*-webos-store.ipk "$OUT/"
+          cp web/build/webos/constellarr-tv-*-webos-full.ipk "$OUT/"
+          cp web/build/webos/app.constellarr.tv-store.manifest.json "$OUT/"
+          cp web/build/webos/app.constellarr.tv-full.manifest.json "$OUT/"
+          cp web/build/tizen/constellarr-tv-*-tizen-*.wgt "$OUT/"
+          ls -lh "$OUT"
+
+      - name: Upload web TV release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-tv-release-artifacts
+          path: ${{ runner.temp }}/web-tv-artifacts/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-release:
+    needs: [resolve-version, build-android, build-web-tv]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Android artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: android-release-artifacts
+          path: ${{ runner.temp }}/release-artifacts
+
+      - name: Download web TV artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: web-tv-release-artifacts
+          path: ${{ runner.temp }}/release-artifacts
+
+      - name: Generate combined SHA256SUMS.txt
+        run: |
+          OUT="${RUNNER_TEMP}/release-artifacts"
+          (
+            cd "$OUT"
+            rm -f SHA256SUMS.txt
+            LC_ALL=C sha256sum constellarr-tv-* app.constellarr.tv-* > SHA256SUMS.txt
+          )
+          cat "$OUT/SHA256SUMS.txt"
           ls -lh "$OUT"
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          TAG="${{ steps.version.outputs.tag }}"
+          TAG="${{ needs.resolve-version.outputs.tag }}"
           OUT="${RUNNER_TEMP}/release-artifacts"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$OUT"/* --clobber

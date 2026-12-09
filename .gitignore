@@ -16,8 +16,18 @@ captures/
 *.jks
 *.keystore
 keystore.properties
+*.p12
+profiles.xml
 .env
 .env.*
+
+# Web TV workspace & TV packages
+web/node_modules/
+web/dist/
+web/build/
+web/coverage/
+*.ipk
+*.wgt
 
 # OS
 .DS_Store

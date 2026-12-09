@@ -1,6 +1,6 @@
 # Constellarr TV
 
-The Android TV and Google TV client for [Constellarr](https://github.com/IvanPopov200/Constellarr).
+The Android TV, Google TV, LG webOS, and Samsung Tizen client for [Constellarr](https://github.com/IvanPopov200/Constellarr).
 
 Browse and play your library from the couch with 10-foot D-pad navigation: **Home** (Continue watching, Next up, Recently added, active downloads), **Library** (Movies and TV), **Search**, **Playback**, **Explore & Requests**, and **Downloads**.
 
@@ -41,6 +41,7 @@ See:
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — module map, SSE live sync, security & permissions
 - [docs/PLAYER.md](docs/PLAYER.md) — `PlaybackEngine` seam, libVLC 4 adapter, reporting rules, hardware acceptance
 - [docs/DEVICES.md](docs/DEVICES.md) — running on an Android TV emulator or real TV hardware over ADB
+- [docs/WEB_TV.md](docs/WEB_TV.md) — LG webOS (`.ipk`) and Samsung Tizen (`.wgt`) packaged web TV app, dual store/full flavors, and official store submission notes
 
 ## Release Builds
 
