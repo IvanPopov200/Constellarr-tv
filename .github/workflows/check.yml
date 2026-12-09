@@ -29,3 +29,29 @@ jobs:
 
       - name: Run unit tests, lint, and debug build
         run: ./gradlew testDebugUnitTest lintDebug assembleDebug --stacktrace
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        run: npm ci
+
+      - name: Typecheck, lint, test, and build all TV flavors
+        run: npm run check
+
+      - name: Verify webOS .ipk and Tizen .wgt packaging
+        run: |
+          npm install -g @webos-tools/cli
+          npm run package:webos:store
+          npm run package:tizen:store

@@ -1,0 +1,43 @@
+{
+  "name": "constellarr-tv-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build:webos:store": "VITE_PLATFORM=webos VITE_STORE_EDITION=true vite build --outDir dist/webos-store",
+    "build:webos:full": "VITE_PLATFORM=webos VITE_STORE_EDITION=false vite build --outDir dist/webos-full",
+    "build:tizen:store": "VITE_PLATFORM=tizen VITE_STORE_EDITION=true vite build --outDir dist/tizen-store",
+    "build:tizen:full": "VITE_PLATFORM=tizen VITE_STORE_EDITION=false vite build --outDir dist/tizen-full",
+    "package:webos:store": "npm run build:webos:store && node platforms/webos/package.mjs --flavor store",
+    "package:webos:full": "npm run build:webos:full && node platforms/webos/package.mjs --flavor full",
+    "package:tizen:store": "npm run build:tizen:store && node platforms/tizen/package.mjs --flavor store",
+    "package:tizen:full": "npm run build:tizen:full && node platforms/tizen/package.mjs --flavor full",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "npm run typecheck && npm run lint && npm run test && npm run build:webos:store && npm run build:tizen:store && npm run build:webos:full && npm run build:tizen:full"
+  },
+  "dependencies": {
+    "hls.js": "^1.7.5",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.22.0",
+    "@types/node": "^22.13.10",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "eslint": "^9.22.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "globals": "^16.0.0",
+    "jsdom": "^26.0.0",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.26.1",
+    "vite": "^6.2.2",
+    "vitest": "^3.0.9"
+  }
+}
