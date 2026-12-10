@@ -12,6 +12,9 @@ captures/
 .externalNativeBuild/
 .cxx/
 
+# libVLC built by tools/libvlc/build.sh
+app/libs/libvlc-all-*.aar
+
 # Signing & secrets
 *.jks
 *.keystore

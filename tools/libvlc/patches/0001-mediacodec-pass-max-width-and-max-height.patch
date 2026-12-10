@@ -1,0 +1,54 @@
+mediacodec: pass max-width and max-height to the decoder
+
+Android's ACodec first tries dynamic output buffers on a native window. When a
+decoder refuses that (MediaTek OMX decoders do), ACodec only falls back to
+adaptive playback if the format carries max-width and max-height. VLC sets
+feature-adaptive-playback but never those two keys, so such decoders run
+without adaptive playback.
+
+On a MediaTek MT5887 TV (Philips 55PUS7354, Android 12,
+OMX.MTK.VIDEO.DECODER.HEVC) that shows as coloured noise across the picture
+for 10-bit HEVC larger than 1920x1088 whose width is not a multiple of 32
+(for example 3832x1600). SurfaceFlinger's GPU path reads the same buffers
+correctly, so screenshots look fine; only the hardware video plane is wrong.
+With the two keys set the picture is correct. ExoPlayer has always set them.
+
+To reproduce, play any such clip with direct rendering, for example:
+  ffmpeg -f lavfi -i testsrc2=size=3832x1600:rate=24 -t 24 -c:v libx265 \
+         -preset ultrafast -pix_fmt yuv420p10le clip.mkv
+
+diff --git a/modules/codec/omxil/mediacodec_jni.c b/modules/codec/omxil/mediacodec_jni.c
+index a9721c18de..4dd0d910f9 100644
+--- a/modules/codec/omxil/mediacodec_jni.c
++++ b/modules/codec/omxil/mediacodec_jni.c
+@@ -644,6 +644,11 @@ static int Start(mc_api *api, union mc_api_args *p_args)
+ 
+         if (b_direct_rendering)
+         {
++            /* See mediacodec_ndk.c: needed for adaptive playback on decoders
++             * without dynamic output buffers. */
++            SET_INTEGER(jformat, "max-width", p_args->video.i_width);
++            SET_INTEGER(jformat, "max-height", p_args->video.i_height);
++
+             /* feature-tunneled-playback available since API 21 */
+             if (jfields.get_input_buffer && p_args->video.b_tunneled_playback)
+                 SET_INTEGER(jformat, "feature-tunneled-playback", 1);
+diff --git a/modules/codec/omxil/mediacodec_ndk.c b/modules/codec/omxil/mediacodec_ndk.c
+index c861e81f5a..6a9ab5543d 100644
+--- a/modules/codec/omxil/mediacodec_ndk.c
++++ b/modules/codec/omxil/mediacodec_ndk.c
+@@ -364,6 +364,14 @@ static int Start(mc_api *api, union mc_api_args *p_args)
+         if (p_args->video.p_surface)
+         {
+             p_anw = p_args->video.p_surface;
++            /* ACodec only puts decoders without dynamic output buffers (e.g.
++             * MediaTek OMX) into adaptive playback when a maximum size is
++             * given. Without it, those decoders show some picture sizes
++             * corrupted on the hardware video plane. */
++            syms.AMediaFormat.setInt32(p_sys->p_format, "max-width",
++                                       p_args->video.i_width);
++            syms.AMediaFormat.setInt32(p_sys->p_format, "max-height",
++                                       p_args->video.i_height);
+             if (p_args->video.b_tunneled_playback)
+                 syms.AMediaFormat.setInt32(p_sys->p_format,
+                                            "feature-tunneled-playback", 1);

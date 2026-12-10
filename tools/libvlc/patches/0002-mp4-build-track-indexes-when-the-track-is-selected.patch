@@ -1,0 +1,359 @@
+mp4: build a track's indexes when the track is selected
+
+The MP4 demuxer builds a chunk index and a sample index for every track when it
+opens a file, and keeps them until the file is closed. A chunk costs 104 bytes
+on 32-bit ARM. A film muxed with one sample per chunk and many audio and
+subtitle tracks therefore needs hundreds of megabytes before the first frame:
+one 2 h 25 min film with 1 video, 8 E-AC-3 and 44 text tracks has 2.5 million
+chunks, which is 263 MB of chunk index, although only the video track and one
+audio track are read.
+
+Over HTTP the demuxer also walks every chunk of every track to number the
+interleaving runs (MP4_GetInterleaving). For that film the walk compares 54
+tracks 2.5 million times, about four seconds on the TV named below.
+
+On a seekable file that is not fragmented, a track is only read while its ES is
+selected. This patch leaves the indexes of such a track unbuilt until it gets
+selected, and frees them when it is unselected. A track without indexes looks
+like a track without chunks and samples, which the existing checks already
+handle. Runs are numbered among the tracks that have an index, and numbered
+again when another index has been built. Chapter tracks, fragmented files and
+streams that cannot seek keep the old behaviour.
+
+On a MediaTek MT5887 TV with 2 GB of RAM (Philips 55PUS7354, Android 12) the
+film above went from 319 MB to 119 MB of native heap, from 9.7 s to 7.6 s to
+the first frame, from 19.7 s to 9.2 s until frames came steadily, and from 16
+low-memory kills of other processes in the first 30 s to none.
+
+Starting sooner leaves the prefetch stream filter no head start. On such a file
+it then answers every skip over the unused tracks with a new HTTP request,
+because the skip is larger than its 16 kB prefetch-seek-threshold, and playback
+cannot keep up for about 20 s. The app raises that threshold (docs/PLAYER.md).
+
+diff --git a/modules/demux/mp4/mp4.c b/modules/demux/mp4/mp4.c
+index f637af1b04..6abe2bfefe 100644
+--- a/modules/demux/mp4/mp4.c
++++ b/modules/demux/mp4/mp4.c
+@@ -92,6 +92,8 @@ struct demux_sys_t
+     bool         b_seekable;
+     bool         b_fastseekable;
+     bool         b_error;        /* unrecoverable */
++    bool         b_lazy_index;   /* tracks get their indexes when they are selected */
++    bool         b_runs_dirty;   /* an index was built since chunk runs were numbered */
+ 
+     bool            b_index_probed;     /* mFra sync points index */
+     bool            b_fragments_probed; /* moof segments index created */
+@@ -153,6 +155,8 @@ static void MP4_TrackClean( es_out_t *, mp4_track_t * );
+ static void MP4_Block_Send( demux_t *, mp4_track_t *, block_t * );
+ 
+ static void MP4_TrackSelect  ( demux_t *, mp4_track_t *, bool );
++static int  MP4_TrackLoadIndex( demux_t *, mp4_track_t * );
++static void MP4_TrackUnloadIndex( mp4_track_t * );
+ static int  MP4_TrackSeek   ( demux_t *, mp4_track_t *, vlc_tick_t );
+ 
+ static uint64_t MP4_TrackGetPos    ( mp4_track_t * );
+@@ -612,6 +616,17 @@ static void MP4_GetInterleaving( demux_t *p_demux, vlc_tick_t *pi_max_contiguous
+     *pi_max_contiguous = 0;
+     *pb_flat = true;
+ 
++    /* The walk below moves i_chunk. Indexes are also built while playing, so the
++     * tracks get their positions back afterwards. */
++    uint32_t *p_saved_chunk = vlc_alloc( p_sys->i_tracks, sizeof(*p_saved_chunk) );
++    if( unlikely(p_saved_chunk == NULL) )
++        return;
++    for( unsigned i=0; i < p_sys->i_tracks; i++ )
++    {
++        p_saved_chunk[i] = p_sys->track[i].i_chunk;
++        p_sys->track[i].i_chunk = 0;
++    }
++
+     /* Find first recorded chunk */
+     mp4_track_t *tk = NULL;
+     uint64_t i_duration = 0;
+@@ -667,7 +682,23 @@ static void MP4_GetInterleaving( demux_t *p_demux, vlc_tick_t *pi_max_contiguous
+ 
+     /* reset */
+     for( unsigned i=0; i < p_sys->i_tracks; i++ )
+-        p_sys->track[i].i_chunk = 0;
++        p_sys->track[i].i_chunk = p_saved_chunk[i];
++    free( p_saved_chunk );
++}
++
++/* Chunk runs are numbered among the tracks whose index is in memory, so they are
++ * numbered again once another index has been built. */
++static void MP4_UpdateInterleaving( demux_t *p_demux )
++{
++    demux_sys_t *p_sys = p_demux->p_sys;
++
++    p_sys->b_runs_dirty = false;
++    if( p_sys->i_tracks > 1 && !p_sys->b_fastseekable )
++    {
++        vlc_tick_t i_max_continuity;
++        bool b_flat;
++        MP4_GetInterleaving( p_demux, &i_max_continuity, &b_flat );
++    }
+ }
+ 
+ static block_t * MP4_Block_Convert( demux_t *p_demux, const mp4_track_t *p_track, block_t *p_block )
+@@ -1047,6 +1078,12 @@ static int Open( vlc_object_t * p_this )
+     if( (p_sys->p_meta = vlc_meta_New()) )
+         MP4_LoadMeta( p_sys, p_sys->p_meta );
+ 
++    /* A seekable file is only read on the tracks that are played, and only those need
++     * their chunk and sample indexes. On a film with many audio and subtitle tracks
++     * the indexes of all tracks take hundreds of megabytes. */
++    p_sys->b_lazy_index = p_sys->b_seekable &&
++                          MP4_BoxGet( p_sys->p_moov, "mvex" ) == NULL;
++
+     /* now process each track and extract all useful information */
+     for( unsigned i = 0; i < p_sys->i_tracks; i++ )
+     {
+@@ -1152,6 +1189,7 @@ static int Open( vlc_object_t * p_this )
+         else if( i_max_continuity > DEMUX_TRACK_MAX_PRELOAD )
+             msg_Warn( p_demux, "that media doesn't look properly interleaved, will need to seek");
+     }
++    p_sys->b_runs_dirty = false;
+ 
+     /* */
+     LoadChapter( p_demux );
+@@ -1477,8 +1515,16 @@ static int DemuxMoov( demux_t *p_demux )
+         {
+             MP4_TrackSeek( p_demux, tk, MP4_GetMoviePTS( p_sys ) );
+         }
++        else if( !tk->b_selected )
++        {
++            /* its index stayed when the track could not be positioned */
++            MP4_TrackUnloadIndex( tk );
++        }
+     }
+ 
++    if( p_sys->b_runs_dirty )
++        MP4_UpdateInterleaving( p_demux );
++
+     const vlc_tick_t i_nztime = MP4_GetMoviePTS( p_sys );
+ 
+     /* We demux/set pcr, even without selected tracks, (empty edits, ...) */
+@@ -2444,7 +2490,14 @@ static void LoadChapter( demux_t  *p_demux )
+             }
+             if( j < p_sys->i_tracks )
+             {
+-                LoadChapterApple( p_demux, &p_sys->track[j] );
++                mp4_track_t *tk = &p_sys->track[j];
++                const bool b_loaded = tk->b_index_loaded;
++                if( b_loaded || MP4_TrackLoadIndex( p_demux, tk ) == VLC_SUCCESS )
++                {
++                    LoadChapterApple( p_demux, tk );
++                    if( !b_loaded )
++                        MP4_TrackUnloadIndex( tk );
++                }
+                 break;
+             }
+         }
+@@ -2898,6 +2951,96 @@ static int TrackCreateSamplesIndex( demux_t *p_demux,
+ }
+ 
+ 
++/* The boxes a track's indexes are built from */
++static bool MP4_TrackHasIndexBoxes( const mp4_track_t *p_track )
++{
++    const MP4_Box_t *p_stbl = p_track->p_stbl;
++    return ( MP4_BoxGet( p_stbl, "stco" ) || MP4_BoxGet( p_stbl, "co64" ) ) &&
++           MP4_BoxGet( p_stbl, "stsc" ) && MP4_BoxGet( p_stbl, "stsz" ) &&
++           MP4_BoxGet( p_stbl, "stts" );
++}
++
++static bool MP4_TrackIndexIsPending( const mp4_track_t *p_track )
++{
++    return p_track->b_lazy_index && !p_track->b_index_loaded;
++}
++
++/* Samples of a track, whether its index is in memory or not */
++static uint32_t MP4_TrackGetSampleCount( const mp4_track_t *p_track )
++{
++    if( !MP4_TrackIndexIsPending( p_track ) )
++        return p_track->i_sample_count;
++
++    const MP4_Box_t *p_stsz = MP4_BoxGet( p_track->p_stbl, "stsz" );
++    return p_stsz ? BOXDATA(p_stsz)->i_sample_count : 0;
++}
++
++/* The sample description TrackCreateChunksIndex() gives the first chunk */
++static uint32_t MP4_TrackGetFirstSampleDescriptionIndex( const mp4_track_t *p_track )
++{
++    const MP4_Box_t *p_stsc = MP4_BoxGet( p_track->p_stbl, "stsc" );
++    const MP4_Box_t *p_co64 = MP4_BoxGet( p_track->p_stbl, "stco" );
++    if( p_co64 == NULL )
++        p_co64 = MP4_BoxGet( p_track->p_stbl, "co64" );
++
++    if( p_stsc == NULL || p_co64 == NULL || BOXDATA(p_co64)->i_entry_count == 0 )
++        return 1; /* no chunk */
++
++    for( uint32_t i = BOXDATA(p_stsc)->i_entry_count; i-- > 0; )
++    {
++        if( BOXDATA(p_stsc)->i_first_chunk[i] == 1 )
++            return BOXDATA(p_stsc)->i_sample_description_index[i];
++    }
++    return 0;
++}
++
++/* Frees the indexes of a track, which then looks like a track without samples */
++static void MP4_TrackFreeIndex( mp4_track_t *p_track )
++{
++    if( p_track->chunk )
++    {
++        for( unsigned int i_chunk = 0; i_chunk < p_track->i_chunk_count; i_chunk++ )
++            MP4_ChunkDestroy( &p_track->chunk[i_chunk] );
++    }
++    free( p_track->chunk );
++    p_track->chunk = NULL;
++    p_track->i_chunk_count = 0;
++
++    if( !p_track->i_sample_size )
++        free( p_track->p_sample_size );
++    p_track->p_sample_size = NULL;
++    p_track->i_sample_size = 0;
++    p_track->i_sample_count = 0;
++
++    p_track->i_chunk = 0;
++    p_track->i_sample = 0;
++    p_track->b_index_loaded = false;
++}
++
++/* Builds the chunk index table and the sample index table of a track */
++static int MP4_TrackLoadIndex( demux_t *p_demux, mp4_track_t *p_track )
++{
++    if( TrackCreateChunksIndex( p_demux, p_track ) ||
++        TrackCreateSamplesIndex( p_demux, p_track ) )
++    {
++        MP4_TrackFreeIndex( p_track );
++        return VLC_EGENERIC;
++    }
++
++    p_track->i_chunk = 0;
++    p_track->i_sample = 0;
++    p_track->b_index_loaded = true;
++    p_demux->p_sys->b_runs_dirty = true;
++    return VLC_SUCCESS;
++}
++
++/* Frees the indexes of a track that gets them back when it is selected again */
++static void MP4_TrackUnloadIndex( mp4_track_t *p_track )
++{
++    if( p_track->b_lazy_index && p_track->b_index_loaded )
++        MP4_TrackFreeIndex( p_track );
++}
++
+ /**
+  * It computes the sample rate for a video track using the given sample
+  * description index
+@@ -2917,7 +3060,7 @@ static void TrackGetESSampleRate( demux_t *p_demux,
+     if ( p_mdhd && BOXDATA(p_mdhd) )
+     {
+         vlc_ureduce( pi_num, pi_den,
+-                     (uint64_t) BOXDATA(p_mdhd)->i_timescale * p_track->i_sample_count,
++                     (uint64_t) BOXDATA(p_mdhd)->i_timescale * MP4_TrackGetSampleCount( p_track ),
+                      (uint64_t) BOXDATA(p_mdhd)->i_duration,
+                      UINT16_MAX );
+         return;
+@@ -2962,7 +3105,11 @@ static int TrackCreateES( demux_t *p_demux, mp4_track_t *p_track,
+     demux_sys_t *p_sys = p_demux->p_sys;
+     unsigned int i_sample_description_index;
+ 
+-    if( p_sys->b_fragmented || p_track->i_chunk_count == 0 )
++    if( p_sys->b_fragmented )
++        i_sample_description_index = 1; /* XXX */
++    else if( MP4_TrackIndexIsPending( p_track ) )
++        i_sample_description_index = MP4_TrackGetFirstSampleDescriptionIndex( p_track );
++    else if( p_track->i_chunk_count == 0 )
+         i_sample_description_index = 1; /* XXX */
+     else
+         i_sample_description_index =
+@@ -3564,9 +3711,10 @@ static void MP4_TrackSetup( demux_t *p_demux, mp4_track_t *p_track,
+         }
+     }
+ 
+-    /* Create chunk index table and sample index table */
+-    if( TrackCreateChunksIndex( p_demux,p_track  ) ||
+-        TrackCreateSamplesIndex( p_demux, p_track ) )
++    /* Create chunk index table and sample index table, or leave them for the time the
++     * track gets selected. A track that misses a box is refused here as before. */
++    p_track->b_lazy_index = p_sys->b_lazy_index && MP4_TrackHasIndexBoxes( p_track );
++    if( !p_track->b_lazy_index && MP4_TrackLoadIndex( p_demux, p_track ) )
+     {
+         msg_Err( p_demux, "cannot create chunks index" );
+         return; /* cannot create chunks index */
+@@ -3592,6 +3740,17 @@ static void MP4_TrackSetup( demux_t *p_demux, mp4_track_t *p_track,
+         }
+     }
+ 
++    /* A chapters track is never selected: it is read as a whole by LoadChapter() */
++    if( p_track->b_chapters_source && p_track->b_lazy_index )
++    {
++        p_track->b_lazy_index = false;
++        if( MP4_TrackLoadIndex( p_demux, p_track ) )
++        {
++            msg_Err( p_demux, "cannot create chunks index" );
++            return;
++        }
++    }
++
+     const MP4_Box_t *p_tsel;
+     /* now create es */
+     if( b_force_enable &&
+@@ -3712,6 +3871,9 @@ static void MP4_TrackSelect( demux_t *p_demux, mp4_track_t *p_track, bool b_sele
+     }
+ 
+     p_track->b_selected = b_select;
++
++    if( !b_select )
++        MP4_TrackUnloadIndex( p_track );
+ }
+ 
+ static int MP4_TrackSeek( demux_t *p_demux, mp4_track_t *p_track,
+@@ -3725,6 +3887,28 @@ static int MP4_TrackSeek( demux_t *p_demux, mp4_track_t *p_track,
+ 
+     p_track->b_selected = false;
+ 
++    if( MP4_TrackIndexIsPending( p_track ) )
++    {
++        /* Seeking goes through every track: only one that is played gets its index */
++        bool b_es_selected = false;
++        if( p_track->p_es )
++            es_out_Control( p_demux->out, ES_OUT_GET_ES_STATE,
++                            p_track->p_es, &b_es_selected );
++        if( !b_es_selected )
++            return VLC_EGENERIC;
++
++        if( MP4_TrackLoadIndex( p_demux, p_track ) )
++        {
++            /* what opening the file does with such a track */
++            msg_Err( p_demux, "cannot create chunks index for track[Id 0x%x]",
++                     p_track->i_track_ID );
++            es_out_Control( p_demux->out, ES_OUT_SET_ES_STATE,
++                            p_track->p_es, false );
++            p_track->b_ok = false;
++            return VLC_EGENERIC;
++        }
++    }
++
+     if( TrackTimeToSampleChunk( p_demux, p_track, i_start,
+                                 &i_chunk, &i_sample ) )
+     {
+diff --git a/modules/demux/mp4/mp4.h b/modules/demux/mp4/mp4.h
+index cf8cd8a5d4..46a901df39 100644
+--- a/modules/demux/mp4/mp4.h
++++ b/modules/demux/mp4/mp4.h
+@@ -118,6 +118,13 @@ typedef struct
+ 
+     mp4_chunk_t    *chunk; /* always defined  for each chunk */
+ 
++    /* On a seekable file the chunk and sample indexes of a track are only kept while
++     * the track is played: they are built when it gets selected and freed when it is
++     * unselected. Without them the track has no chunk and no sample (both counts
++     * above are 0). */
++    bool             b_lazy_index;   /* indexes are built on selection */
++    bool             b_index_loaded; /* indexes are in memory */
++
+     /* sample size, p_sample_size defined only if i_sample_size == 0
+         else i_sample_size is size for all sample */
+     uint32_t         i_sample_size;

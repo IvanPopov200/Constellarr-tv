@@ -51,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -91,6 +92,7 @@ import androidx.tv.material3.Glow
 import androidx.tv.material3.LocalContentColor as TvLocalContentColor
 import androidx.tv.material3.Surface
 import app.constellarr.tv.core.api.ApiError
+import app.constellarr.tv.core.api.PlayMethod
 import app.constellarr.tv.core.api.PlaybackApi
 import app.constellarr.tv.core.api.PlaybackPlan
 import app.constellarr.tv.core.api.PlaybackTarget
@@ -113,7 +115,10 @@ import app.constellarr.tv.player.ExternalSubtitle as PlayerExternalSubtitle
 import app.constellarr.tv.player.PlaybackEngineHandle
 import app.constellarr.tv.player.PlaybackReporter
 import app.constellarr.tv.player.PlayerTracks
+import app.constellarr.tv.player.VideoProblem
 import app.constellarr.tv.player.VlcEngineView
+import app.constellarr.tv.player.VlcFontCache
+import app.constellarr.tv.player.videoProblemOnThisDevice
 import kotlin.math.max
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
@@ -123,6 +128,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class DrawerPanel {
     Audio,
@@ -183,7 +189,13 @@ fun PlayerScreen(
     var loading by remember(target) { mutableStateOf(true) }
     var plan by remember(target) { mutableStateOf<PlaybackPlan?>(null) }
     var loadError by remember(target) { mutableStateOf<Throwable?>(null) }
+    var videoProblem by remember(target) { mutableStateOf<VideoProblem?>(null) }
+    var playOriginalAnyway by remember(target) { mutableStateOf(false) }
     var cleartextPrompt by remember { mutableStateOf<CleartextPrompt?>(null) }
+    val fontsReady by VlcFontCache.ready.collectAsState()
+
+    // Normally started with the app; this covers a player that opens before it ran.
+    LaunchedEffect(Unit) { VlcFontCache.warmUp(context) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -212,6 +224,7 @@ fun PlayerScreen(
         loading = true
         loadError = null
         plan = null
+        videoProblem = null
         try {
             val loaded = PlaybackApi.loadPlayback(
                 client = signedIn.api,
@@ -225,6 +238,12 @@ fun PlayerScreen(
                 },
                 maxBitrate = qualityBitrate,
             )
+            val original = loaded.originalVideo
+            if (loaded.method == PlayMethod.DirectPlay && original != null) {
+                videoProblem = withContext(Dispatchers.Default) {
+                    videoProblemOnThisDevice(original.codec, original.width, original.height, original.dolbyVisionOnly)
+                }
+            }
             plan = loaded
         } catch (e: CancellationException) {
             throw e
@@ -242,6 +261,8 @@ fun PlayerScreen(
     ) {
         val currentPlan = plan
         val currentError = loadError
+        val currentProblem = videoProblem
+        val originalVideo = currentPlan?.originalVideo
         val resumeSeconds = currentPlan?.let { selectResumePoint(it.resumeSeconds, it.durationSeconds) } ?: 0.0
 
         when {
@@ -304,6 +325,21 @@ fun PlayerScreen(
                 )
             }
 
+            currentPlan != null && currentProblem != null && originalVideo != null && !playOriginalAnyway -> {
+                BackHandler(onBack = onClose)
+                val notice = videoProblemNotice(currentProblem, originalVideo)
+                PlayerNoticeScreen(
+                    title = notice.title,
+                    message = notice.message,
+                    busy = false,
+                    primaryLabel = "Play converted stream (8 Mbps)",
+                    onPrimary = { qualityBitrate = CONVERTED_FALLBACK_BITRATE },
+                    secondaryLabel = "Play the original anyway",
+                    onSecondary = { playOriginalAnyway = true },
+                    onClose = onClose,
+                )
+            }
+
             currentPlan != null && startPosition == null && resumeSeconds > 0.0 -> {
                 BackHandler(onBack = onClose)
                 PlayerNoticeScreen(
@@ -315,6 +351,20 @@ fun PlayerScreen(
                     onPrimary = { startPosition = resumeSeconds },
                     secondaryLabel = "Start over",
                     onSecondary = { startPosition = 0.0 },
+                    onClose = onClose,
+                )
+            }
+
+            currentPlan != null && !fontsReady -> {
+                BackHandler(onBack = onClose)
+                PlayerNoticeScreen(
+                    title = "Getting the player ready",
+                    message = "Preparing subtitle fonts. This takes about a minute and only happens once.",
+                    busy = true,
+                    primaryLabel = null,
+                    onPrimary = null,
+                    secondaryLabel = null,
+                    onSecondary = null,
                     onClose = onClose,
                 )
             }
@@ -452,6 +502,15 @@ private fun ActivePlaybackView(
         failed = true
         openDrawer = null
         controlsVisible = false
+        // A stalled engine keeps reading and holding the decoder behind the notice; let it go.
+        engineHandle?.release()
+    }
+
+    // The clock has not moved since the start or the last seek: say so rather than spin without end.
+    LaunchedEffect(waiting, paused, failed, interactionTick) {
+        if (!waiting || paused || failed) return@LaunchedEffect
+        delay(PLAYBACK_STALL_TIMEOUT_MS)
+        failPlayback()
     }
 
     // Fetch next playable episode in background for TV episodes.
@@ -476,6 +535,8 @@ private fun ActivePlaybackView(
                 paused = true
                 engineHandle?.pause()
                 reporter.onBackground()
+                // Coming back, the film is paused: show the controls that say so.
+                controlsVisible = true
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -637,8 +698,8 @@ private fun ActivePlaybackView(
                 onPlayingChanged = { isPlaying ->
                     paused = !isPlaying
                     if (isPlaying) {
+                        // libVLC reports Playing before the first frame; only a clock tick ends the wait.
                         started = true
-                        waiting = false
                         reporter.start()
                     }
                     reporter.onPausedChanged(!isPlaying)

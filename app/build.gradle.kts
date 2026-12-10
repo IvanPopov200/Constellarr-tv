@@ -28,6 +28,15 @@ val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
 
 val splitApks = providers.gradleProperty("splitApks").map { it.toBoolean() }.getOrElse(false)
 
+// tools/libvlc/build.sh writes this AAR: libVLC with a decoder fix that is not upstream yet (docs/PLAYER.md).
+// Without it the build uses the published libVLC, which shows some 4K files as noise on MediaTek TVs.
+val patchedLibvlc = layout.projectDirectory
+    .file("libs/libvlc-all-${libs.versions.libvlc.get()}-constellarr.aar")
+    .asFile
+if (providers.gradleProperty("requirePatchedLibvlc").orNull == "true" && !patchedLibvlc.exists()) {
+    throw GradleException("${patchedLibvlc.name} is missing from app/libs. Build it with tools/libvlc/build.sh.")
+}
+
 android {
     namespace = "app.constellarr.tv"
     compileSdk {
@@ -57,6 +66,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Opt-in (-PdebugIdSuffix=true) so a debug build installs beside a signed release on a real TV.
+            if (providers.gradleProperty("debugIdSuffix").orNull == "true") {
+                applicationIdSuffix = ".debug"
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -123,7 +138,11 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
-    implementation(libs.libvlc.all)
+    if (patchedLibvlc.exists()) {
+        implementation(files(patchedLibvlc))
+    } else {
+        implementation(libs.libvlc.all)
+    }
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

@@ -12,6 +12,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.videolan.libvlc.Dialog
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
@@ -19,38 +22,51 @@ import org.videolan.libvlc.MediaPlayer
 import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.util.VLCVideoLayout
 import java.util.Locale
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import kotlin.math.max
 import kotlin.math.roundToLong
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val STREAM_URL_REGEX = Regex("""[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'"]+""")
-private const val DISABLED_TRACK_ID = "-1"
+private const val DISABLED_TRACK_ID = -1
 private const val SUBTITLE_SLAVE_PRIORITY = 4
+
+// How long a new player waits for the previous one to let go of the hardware decoder.
+private const val TEARDOWN_WAIT_MS = 4_000L
+
+// How far libVLC reads on, rather than opening a new HTTP request, to reach data ahead of what it has
+// downloaded. Its default is 16 kB. A film with many audio tracks has more than that between two frames
+// of the track that plays, so each frame cost a new request (about 0.2 s) and playback could not keep up
+// for the first 20 seconds. Reading 1 MiB takes less time on a home network than one new request.
+private const val PREFETCH_SEEK_THRESHOLD_BYTES = 1_048_576
+
+// libVLC names tracks "Title - [Language]" or "Track 1 - [Language]".
+private val TRACK_LANGUAGE_REGEX = Regex("""\[([^\]]+)]\s*$""")
 
 // Stream addresses carry Jellyfin access tokens; strip any URL before exposing an error message.
 fun redactStreamUrls(message: String): String = STREAM_URL_REGEX.replace(message, "the stream")
 
-internal fun mapVlcTracks(tracks: Array<IMedia.Track>?): List<PlayerTrack> {
-    if (tracks == null) return emptyList()
-    return tracks.asSequence()
-        .filter { track ->
-            val id = track.id?.trim()
-            !id.isNullOrEmpty() && id != DISABLED_TRACK_ID
-        }
-        .mapIndexed { index, track ->
-            val label = track.name?.trim()?.takeIf { it.isNotEmpty() }
-                ?: track.description?.trim()?.takeIf { it.isNotEmpty() }
-                ?: track.language?.trim()?.takeIf { it.isNotEmpty() }
-                ?: "Track ${index + 1}"
+// Takes (id, name) pairs so the mapping stays testable without libVLC's native classes.
+internal fun mapVlcTracks(tracks: List<Pair<Int, String?>>, selectedId: Int): List<PlayerTrack> =
+    tracks
+        .filter { (id, _) -> id != DISABLED_TRACK_ID }
+        .mapIndexed { index, (id, name) ->
+            val label = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Track ${index + 1}"
             PlayerTrack(
-                id = track.id,
+                id = id.toString(),
                 label = label,
-                language = track.language?.trim().orEmpty(),
-                selected = track.selected,
+                language = TRACK_LANGUAGE_REGEX.find(label)?.groupValues?.get(1)?.trim().orEmpty(),
+                selected = id == selectedId,
             )
         }
-        .toList()
-}
+
+private fun Array<MediaPlayer.TrackDescription>?.toEntries(): List<Pair<Int, String?>> =
+    this?.map { it.id to it.name }.orEmpty()
 
 private fun PlaybackFit.toVlcScaleType(): MediaPlayer.ScaleType = when (this) {
     PlaybackFit.Contain -> MediaPlayer.ScaleType.SURFACE_BEST_FIT
@@ -75,7 +91,11 @@ fun VlcEngineView(
     val latestOnHandleReady by rememberUpdatedState(onHandleReady)
 
     val session = remember(context, audioPassthrough) {
-        val options = arrayListOf("--network-caching=1500", "--avcodec-fast").apply {
+        val options = arrayListOf(
+            "--network-caching=1500",
+            "--avcodec-fast",
+            "--prefetch-seek-threshold=$PREFETCH_SEEK_THRESHOLD_BYTES",
+        ).apply {
             if (audioPassthrough) {
                 add("--aout=audiotrack")
             }
@@ -88,6 +108,7 @@ fun VlcEngineView(
     }
 
     var videoLayout by remember { mutableStateOf<VLCVideoLayout?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val handle = remember(session) {
         object : PlaybackEngineHandle {
@@ -95,6 +116,7 @@ fun VlcEngineView(
                 if (session.released.get()) return
                 val targetMs = max(0L, (seconds * 1000.0).roundToLong())
                 session.mediaPlayer.setTime(targetMs, false)
+                session.pausedSeek.onSeek(targetMs)
             }
 
             override fun play() {
@@ -109,16 +131,12 @@ fun VlcEngineView(
 
             override fun selectAudioTrack(trackId: String) {
                 if (session.released.get()) return
-                session.mediaPlayer.selectTrack(trackId)
+                trackId.toIntOrNull()?.let { session.mediaPlayer.setAudioTrack(it) }
             }
 
             override fun selectSubtitleTrack(trackId: String?) {
                 if (session.released.get()) return
-                if (trackId.isNullOrBlank() || trackId == DISABLED_TRACK_ID) {
-                    session.mediaPlayer.unselectTrackType(IMedia.Track.Type.Text)
-                } else {
-                    session.mediaPlayer.selectTrack(trackId)
-                }
+                session.mediaPlayer.setSpuTrack(trackId?.toIntOrNull() ?: DISABLED_TRACK_ID)
             }
 
             override fun setRate(rate: Float) {
@@ -140,8 +158,9 @@ fun VlcEngineView(
     DisposableEffect(session) {
         fun emitTracks() {
             if (session.released.get()) return
-            val audio = mapVlcTracks(session.mediaPlayer.getTracks(IMedia.Track.Type.Audio))
-            val subtitles = mapVlcTracks(session.mediaPlayer.getTracks(IMedia.Track.Type.Text))
+            val player = session.mediaPlayer
+            val audio = mapVlcTracks(player.audioTracks.toEntries(), player.audioTrack)
+            val subtitles = mapVlcTracks(player.spuTracks.toEntries(), player.spuTrack)
             latestCallbacks.onTracks(PlayerTracks(audio = audio, subtitles = subtitles))
         }
 
@@ -149,6 +168,22 @@ fun VlcEngineView(
             if (session.released.get()) return
             session.failed = true
             latestCallbacks.onError(redactStreamUrls(rawMessage))
+        }
+
+        // After the activity comes back the video track is selected again, but a paused libVLC decodes
+        // nothing new: seeking to where it stands puts the frame back on screen.
+        fun showFrameAfterReturn() {
+            if (!session.refreshFrameAfterReturn) return
+            session.refreshFrameAfterReturn = false
+            if (!session.mediaPlayer.isPlaying) {
+                session.mediaPlayer.setTime(session.lastTimeMs, false)
+            }
+        }
+
+        fun emitSettledSeek() {
+            val targetMs = session.pausedSeek.settle(playing = session.mediaPlayer.isPlaying) ?: return
+            session.lastTimeMs = targetMs
+            latestCallbacks.onProgress(targetMs / 1000.0)
         }
 
         // Reject certificate/security prompts and dismiss login prompts so tokens are never sent to untrusted hosts.
@@ -190,6 +225,7 @@ fun VlcEngineView(
 
                 MediaPlayer.Event.TimeChanged -> {
                     val timeMs = event.timeChanged
+                    session.pausedSeek.onTimeChanged()
                     session.lastTimeMs = timeMs
                     if (session.knownLengthMs <= 0L) {
                         val lengthMs = session.mediaPlayer.length
@@ -213,6 +249,7 @@ fun VlcEngineView(
 
                 MediaPlayer.Event.Buffering -> {
                     latestCallbacks.onBufferingChanged(event.buffering < 100f)
+                    if (event.buffering >= 100f) emitSettledSeek()
                 }
 
                 MediaPlayer.Event.Playing -> {
@@ -227,6 +264,7 @@ fun VlcEngineView(
                 }
 
                 MediaPlayer.Event.Paused -> {
+                    emitSettledSeek()
                     latestCallbacks.onPlayingChanged(false)
                 }
 
@@ -247,6 +285,14 @@ fun VlcEngineView(
                 MediaPlayer.Event.ESSelected,
                 -> {
                     emitTracks()
+                    // Switching the video track off arrives as the same event with id -1.
+                    if (
+                        event.type == MediaPlayer.Event.ESSelected &&
+                        event.esChangedType == IMedia.Track.Type.Video &&
+                        event.esChangedID != DISABLED_TRACK_ID
+                    ) {
+                        showFrameAfterReturn()
+                    }
                 }
             }
         }
@@ -258,16 +304,37 @@ fun VlcEngineView(
         }
     }
 
-    DisposableEffect(session, videoLayout) {
+    // libVLC lets go of the video surface when the activity stops (TV standby, the Home button) and does
+    // not take it back by itself. Without attaching again on start, the film returns as sound over a
+    // black screen.
+    DisposableEffect(session, videoLayout, lifecycleOwner) {
         val layout = videoLayout
-        if (layout != null && !session.released.get()) {
+        fun attach() {
+            if (layout == null || session.released.get()) return
+            if (session.mediaPlayer.vlcVout.areViewsAttached()) return
             session.mediaPlayer.attachViews(layout, null, true, false)
             session.mediaPlayer.videoScale = fit.toVlcScaleType()
         }
-        onDispose {
+        fun detach() {
             if (!session.released.get()) {
                 session.mediaPlayer.detachViews()
             }
+        }
+        // A new observer is first brought up to the current state, which attaches the views right away.
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> attach()
+                Lifecycle.Event.ON_STOP -> {
+                    session.refreshFrameAfterReturn = session.hasLoadedMedia
+                    detach()
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            detach()
         }
     }
 
@@ -293,6 +360,10 @@ fun VlcEngineView(
             if (subtitle.uri.isBlank()) return@mapNotNull null
             runCatching { proxy.register(subtitle.uri) }.getOrNull()
         }
+
+        // The previous player is torn down off the main thread; give it a moment to free the decoder.
+        withContext(Dispatchers.IO) { VlcTeardown.awaitIdle(TEARDOWN_WAIT_MS) }
+        if (session.released.get()) return@LaunchedEffect
 
         val media = Media(session.libVlc, Uri.parse(proxiedSource)).apply {
             if (startPositionSeconds.isFinite() && startPositionSeconds > 0.0) {
@@ -362,6 +433,11 @@ private class VlcSession(
     @Volatile
     var hasLoadedMedia: Boolean = false
 
+    val pausedSeek = PausedSeekClock()
+
+    @Volatile
+    var refreshFrameAfterReturn: Boolean = false
+
     @Volatile
     private var streamProxy: LocalStreamProxy? = null
 
@@ -377,18 +453,25 @@ private class VlcSession(
         endedEmitted.set(false)
         knownLengthMs = 0L
         lastTimeMs = 0L
+        pausedSeek.reset()
+        refreshFrameAfterReturn = false
     }
 
     fun release() {
         if (!released.compareAndSet(false, true)) return
         mediaPlayer.setEventListener(null)
         Dialog.setCallbacks(libVlc, null)
-        safely { mediaPlayer.stop() }
         safely { mediaPlayer.detachViews() }
-        safely { mediaPlayer.release() }
-        safely { libVlc.release() }
-        safely { streamProxy?.close() }
+        val proxy = streamProxy
         streamProxy = null
+        // stop() waits for libVLC's input and decoder threads. When they are stalled that takes seconds,
+        // which on the main thread freezes the screen and ends in an ANR.
+        VlcTeardown.run {
+            safely { mediaPlayer.stop() }
+            safely { mediaPlayer.release() }
+            safely { libVlc.release() }
+            safely { proxy?.close() }
+        }
     }
 
     private inline fun safely(block: () -> Unit) {
@@ -396,6 +479,57 @@ private class VlcSession(
             block()
         } catch (_: Throwable) {
             // Native release may throw if teardown raced with a fatal decoder error.
+        }
+    }
+}
+
+// libVLC 3 sends time events only while it plays. Without this, a seek made while paused never reaches
+// the progress callback, and the resume point reported on exit is the position before the seek. It holds
+// the seek target until libVLC reports a time of its own, or settles on the target without playing.
+internal class PausedSeekClock {
+    private var pendingMs: Long? = null
+
+    fun onSeek(targetMs: Long) {
+        pendingMs = targetMs
+    }
+
+    fun onTimeChanged() {
+        pendingMs = null
+    }
+
+    // Called when buffering completes and when playback pauses. Returns the target to report, once.
+    fun settle(playing: Boolean): Long? {
+        if (playing) return null
+        return pendingMs.also { pendingMs = null }
+    }
+
+    fun reset() {
+        pendingMs = null
+    }
+}
+
+// Runs libVLC teardown on its own thread and lets the next player wait for it, within a limit.
+private object VlcTeardown {
+    private val pending = ConcurrentLinkedQueue<CountDownLatch>()
+
+    fun run(block: () -> Unit) {
+        val done = CountDownLatch(1)
+        pending.add(done)
+        thread(name = "vlc-teardown", isDaemon = true) {
+            try {
+                block()
+            } finally {
+                pending.remove(done)
+                done.countDown()
+            }
+        }
+    }
+
+    fun awaitIdle(timeoutMs: Long) {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        for (latch in pending.toList()) {
+            val remaining = deadline - System.nanoTime()
+            if (remaining <= 0L || !latch.await(remaining, TimeUnit.NANOSECONDS)) return
         }
     }
 }

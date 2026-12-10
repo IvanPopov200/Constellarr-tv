@@ -2,7 +2,9 @@ package app.constellarr.tv.feature.player
 
 import app.constellarr.tv.core.api.Episode
 import app.constellarr.tv.core.api.MediaFile
+import app.constellarr.tv.core.api.OriginalVideo
 import app.constellarr.tv.core.api.Series
+import app.constellarr.tv.player.VideoProblem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -11,6 +13,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerHelpersTest {
+
+    @Test
+    fun videoProblemNoticeNamesWhatTheFileIsAndOffersConversion() {
+        val missingDecoder = videoProblemNotice(
+            VideoProblem.NoHardwareDecoder,
+            OriginalVideo(codec = "av1", width = 3840, height = 2160, dolbyVisionOnly = false),
+        )
+        assertTrue(missingDecoder.message.contains("AV1 at 3840×2160"))
+        assertTrue(missingDecoder.message.contains("Jellyfin can convert it"))
+
+        val dolbyVision = videoProblemNotice(
+            VideoProblem.DolbyVisionOnly,
+            OriginalVideo(codec = "hevc", width = 3840, height = 2160, dolbyVisionOnly = true),
+        )
+        assertTrue(dolbyVision.message.contains("Dolby Vision"))
+        assertTrue(dolbyVision.message.contains("lowers the picture quality"))
+    }
 
     @Test
     fun selectResumePointRequiresPastTenSecondsAndUnderNinetyPercent() {
