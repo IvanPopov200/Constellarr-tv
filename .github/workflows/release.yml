@@ -50,8 +50,46 @@ jobs:
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
 
-  build-android:
+  # Releases carry libVLC with the patches from tools/libvlc (docs/PLAYER.md). Each ABI builds in
+  # its own job because each needs its own 8 GB VideoLAN build image.
+  build-libvlc:
     needs: resolve-version
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        abi: [armeabi-v7a, arm64-v8a]
+    steps:
+      - name: Checkout requested tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.resolve-version.outputs.tag }}
+
+      - name: Make room for the build image
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Build patched libVLC
+        env:
+          ABI: ${{ matrix.abi }}
+        run: LIBVLC_WORK="${RUNNER_TEMP}/libvlc" bash tools/libvlc/build.sh build "$ABI"
+
+      - name: Upload the build log when the build fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: libvlc-build-log-${{ matrix.abi }}
+          path: ${{ runner.temp }}/libvlc/${{ matrix.abi }}/build.log
+          retention-days: 7
+
+      - name: Upload libVLC libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: libvlc-${{ matrix.abi }}
+          path: ${{ runner.temp }}/libvlc/${{ matrix.abi }}/libvlcjni/libvlc/jni/libs/${{ matrix.abi }}/*.so
+          if-no-files-found: error
+          retention-days: 1
+
+  build-android:
+    needs: [resolve-version, build-libvlc]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout requested tag
@@ -70,6 +108,22 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
 
       - uses: gradle/actions/setup-gradle@v4
+
+      # The libraries go back where tools/libvlc/build.sh left them in the build-libvlc jobs.
+      - name: Download patched libVLC (armeabi-v7a)
+        uses: actions/download-artifact@v4
+        with:
+          name: libvlc-armeabi-v7a
+          path: ${{ runner.temp }}/libvlc/armeabi-v7a/libvlcjni/libvlc/jni/libs/armeabi-v7a
+
+      - name: Download patched libVLC (arm64-v8a)
+        uses: actions/download-artifact@v4
+        with:
+          name: libvlc-arm64-v8a
+          path: ${{ runner.temp }}/libvlc/arm64-v8a/libvlcjni/libvlc/jni/libs/arm64-v8a
+
+      - name: Pack patched libVLC for the Gradle build
+        run: LIBVLC_WORK="${RUNNER_TEMP}/libvlc" bash tools/libvlc/build.sh package armeabi-v7a arm64-v8a
 
       - name: Validate and prepare signing keystore
         id: signing
@@ -104,6 +158,7 @@ jobs:
         run: |
           ./gradlew assembleRelease \
             -PsplitApks=true \
+            -PrequirePatchedLibvlc=true \
             -PversionName="${{ needs.resolve-version.outputs.version_name }}" \
             -PversionCode="${{ needs.resolve-version.outputs.version_code }}" \
             --stacktrace
@@ -117,6 +172,7 @@ jobs:
         run: |
           ./gradlew bundleRelease \
             -PsplitApks=false \
+            -PrequirePatchedLibvlc=true \
             -PversionName="${{ needs.resolve-version.outputs.version_name }}" \
             -PversionCode="${{ needs.resolve-version.outputs.version_code }}" \
             --stacktrace
