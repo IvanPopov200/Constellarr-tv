@@ -37,15 +37,17 @@ Requires JDK 17 and the Android SDK.
 ./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
 
+A build uses the published libVLC unless `tools/libvlc/build.sh` (needs Docker) has produced the patched one. Builds meant for a real TV should carry the patched library: without it some 4K files show as noise on MediaTek TVs, and MP4 films with many audio and subtitle tracks start slowly and take hundreds of megabytes of memory. [docs/PLAYER.md](docs/PLAYER.md) has the details.
+
 See:
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — module map, SSE live sync, security & permissions
-- [docs/PLAYER.md](docs/PLAYER.md) — `PlaybackEngine` seam, libVLC 4 adapter, reporting rules, hardware acceptance
+- [docs/PLAYER.md](docs/PLAYER.md) — `PlaybackEngine` seam, libVLC adapter and its patched build, conversion notices, reporting rules, hardware acceptance
 - [docs/DEVICES.md](docs/DEVICES.md) — running on an Android TV emulator or real TV hardware over ADB
 - [docs/WEB_TV.md](docs/WEB_TV.md) — LG webOS (`.ipk`) and Samsung Tizen (`.wgt`) packaged web TV app, dual store/full flavors, and official store submission notes
 
 ## Release Builds
 
-Tagged releases (`v*`) are built and published by `.github/workflows/release.yml`. Configure these repository secrets to sign release APKs and bundles:
+Tagged releases (`v*`) are built and published by `.github/workflows/release.yml`, which first builds the patched libVLC from source. Configure these repository secrets to sign release APKs and bundles:
 
 - `ANDROID_KEYSTORE_BASE64` — base64-encoded JKS/PKCS12 keystore
 - `ANDROID_KEYSTORE_PASSWORD`

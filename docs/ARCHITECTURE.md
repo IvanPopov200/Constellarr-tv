@@ -10,7 +10,7 @@ How the modules in Constellarr TV fit together. `AGENTS.md` holds the project ru
 | `core/api` | OkHttp JSON clients per server area (`AuthApi`, `HomeApi`, `MoviesApi`, `TvApi`, `DiscoveryApi`, `RequestsApi`, `DownloadsApi`, `PlaybackApi`, `EventsApi`) and URL/cleartext validation (`UrlSafety`). |
 | `core/session` | Android Keystore credential storage (`EncryptedCredentialStore`) and `SessionManager` (auth checks, permission gates, foreground SSE stream). |
 | `core/ui` | 10-foot Compose for TV primitives (`TvHeroBanner`, `TvMediaRail`, `TvPosterCard`, `TvWatchCard`, `TvConfirmDialog`, `TvStatusPill`, `TvProgressBar`), formatters, artwork URL resolution, and shared status vocabulary. |
-| `player` | `PlaybackEngine` seam, `VlcEngine` (the only file importing `org.videolan.libvlc.*`), and serialized `PlaybackReporter`. |
+| `player` | `PlaybackEngine` seam, `VlcEngine` and `VlcFontCache` (the only files importing `org.videolan.libvlc.*`), the device video check (`VideoSupport`), and serialized `PlaybackReporter`. |
 | `feature/*` | Self-contained product areas: `onboarding`, `home`, `library`, `search`, `explore`, `downloads`, `player`. |
 | `navigation` | Type-safe Compose Navigation routes (`TvRoutes.kt`) and collapsible left `TvNavigationRail` shell (`TvAppShell.kt`). |
 

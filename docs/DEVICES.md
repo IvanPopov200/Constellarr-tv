@@ -27,10 +27,16 @@ When connecting to a Constellarr server running on the host machine, use `http:/
 
 ```sh
 adb connect <tv-ip>:5555
-./gradlew assembleDebug
-adb -s <tv-ip>:5555 install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s <tv-ip>:5555 shell getprop ro.product.cpu.abi   # armeabi-v7a or arm64-v8a
+tools/libvlc/build.sh                                  # once: the patched libVLC, see PLAYER.md
+./gradlew assembleDebug -PsplitApks=true -PdebugIdSuffix=true
+adb -s <tv-ip>:5555 install -r app/build/outputs/apk/debug/app-<abi>-debug.apk
 ```
+
+- `-PsplitApks=true` builds one APK per ABI beside the universal one, which is over 200 MB and slow to send to a TV over Wi-Fi.
+- `-PdebugIdSuffix=true` installs the debug build as `app.constellarr.tv.debug`, beside a signed release instead of in its place. It is a separate app with its own sign-in.
+- Some TVs drop the ADB connection within seconds while in standby. Install while the TV is on.
 
 ## What the Emulator Does Not Prove
 
-The emulator decodes video in software and has no HDMI AVR audio path. Use it to verify 10-foot layout, D-pad focus choreography, overscan margins, onboarding, SSE live updates, and API flows. Verify codec direct play, HDR, frame-rate matching, and surround audio passthrough on physical Android TV hardware (see [PLAYER.md](PLAYER.md)).
+The emulator decodes video in software and has no HDMI AVR audio path. Use it to verify 10-foot layout, D-pad focus choreography, overscan margins, onboarding, SSE live updates, and API flows. A universal build also runs the published x86_64 libVLC there, not the patched ARM one, and a screenshot does not show what a TV's hardware video plane shows. Verify codec direct play, HDR, picture corruption, dropped frames, and surround audio passthrough on physical Android TV hardware (see [PLAYER.md](PLAYER.md)).

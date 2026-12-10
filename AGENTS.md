@@ -40,6 +40,7 @@ app/src/main/java/app/constellarr/tv/
   player/          PlaybackEngine seam, libVLC adapter, Jellyfin progress reporter
   feature/         onboarding, home, library, search, explore, downloads, player
   navigation/      TV navigation rail shell and route graph
+tools/libvlc/      build script and patches for the libVLC that releases carry (docs/PLAYER.md)
 docs/              lasting documentation (ARCHITECTURE.md, PLAYER.md, DEVICES.md)
 ```
 
