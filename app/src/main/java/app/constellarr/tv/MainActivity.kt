@@ -13,6 +13,7 @@ import app.constellarr.tv.core.session.SessionManager
 import app.constellarr.tv.core.theme.ConstellarrTvTheme
 import app.constellarr.tv.feature.onboarding.TvPreferences
 import app.constellarr.tv.navigation.ConstellarrTvRoot
+import app.constellarr.tv.player.VlcFontCache
 
 class MainActivity : ComponentActivity() {
     private lateinit var sessionManager: SessionManager
@@ -20,6 +21,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        VlcFontCache.warmUp(applicationContext)
         tvPreferences = TvPreferences(applicationContext)
         sessionManager = SessionManager(
             store = EncryptedCredentialStore(applicationContext),

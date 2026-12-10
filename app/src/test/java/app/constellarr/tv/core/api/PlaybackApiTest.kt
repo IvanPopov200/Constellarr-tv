@@ -77,6 +77,7 @@ class PlaybackApiTest {
                                     "Id": "ms-1",
                                     "VideoType": "VideoFile",
                                     "MediaStreams": [
+                                      {"Type": "Video", "Index": 0, "Codec": "HEVC", "Width": 3832, "Height": 1600, "VideoRangeType": "DOVIWithHDR10"},
                                       {"Type": "Subtitle", "Index": 3, "IsExternal": true, "Codec": "subrip", "DisplayTitle": "English"}
                                     ]
                                   }]
@@ -108,6 +109,7 @@ class PlaybackApiTest {
         assertEquals(1, plan.externalSubtitles.size)
         assertTrue(plan.externalSubtitles[0].uri.endsWith("/Subtitles/3/Stream.srt?ApiKey=jf_tok_secret"))
         assertEquals("English", plan.externalSubtitles[0].label)
+        assertEquals(OriginalVideo(codec = "hevc", width = 3832, height = 1600, dolbyVisionOnly = false), plan.originalVideo)
 
         // Verify DirectPlay profile sent to Jellyfin.
         val body = playbackInfoBody!!
@@ -170,6 +172,40 @@ class PlaybackApiTest {
         assertFalse(body["EnableDirectPlay"]!!.jsonPrimitive.boolean)
         assertTrue(body["EnableTranscoding"]!!.jsonPrimitive.boolean)
         assertEquals(1, body["DeviceProfile"]!!.jsonObject["TranscodingProfiles"]!!.jsonArray.size)
+        // Jellyfin honours "no subtitle" only beside the media source it applies to; without it one is burnt in.
+        assertEquals("jf-item-2", body["MediaSourceId"]!!.jsonPrimitive.content)
+        assertEquals("-1", body["SubtitleStreamIndex"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `loadPlayback marks Dolby Vision without a fallback layer and tolerates a missing video stream`() = runTest {
+        suspend fun originalVideoFor(itemId: String, mediaStreams: String): OriginalVideo? {
+            enqueueConstellarrPlayback(itemId)
+            jellyfinServer.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when {
+                    request.path?.startsWith("/Items/$itemId?") == true ->
+                        MockResponse().setResponseCode(200).setBody("""{"Name":"Title"}""")
+
+                    request.path?.startsWith("/Items/$itemId/PlaybackInfo") == true ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"PlaySessionId":"ps","MediaSources":[{"Id":"ms","MediaStreams":$mediaStreams}]}""",
+                        )
+
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+            val client = ApiClient(serverUrl = constellarrUrl(), token = "ctlr_tok")
+            return PlaybackApi.loadPlayback(client, PlaybackTarget.Movie(itemId), mayReach = { true }).originalVideo
+        }
+
+        assertEquals(
+            OriginalVideo(codec = "hevc", width = 3840, height = 2160, dolbyVisionOnly = true),
+            originalVideoFor(
+                "jf-dv",
+                """[{"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"VideoRangeType":"DOVI"}]""",
+            ),
+        )
+        assertEquals(null, originalVideoFor("jf-audio-only", """[{"Type":"Audio","Codec":"aac"}]"""))
     }
 
     @Test

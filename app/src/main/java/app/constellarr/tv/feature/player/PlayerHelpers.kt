@@ -1,12 +1,14 @@
 package app.constellarr.tv.feature.player
 
 import app.constellarr.tv.core.api.Episode
+import app.constellarr.tv.core.api.OriginalVideo
 import app.constellarr.tv.core.api.PlaybackEvent
 import app.constellarr.tv.core.api.PlaybackReportState
 import app.constellarr.tv.core.api.Series
 import app.constellarr.tv.core.ui.formatEpisodeCode
 import app.constellarr.tv.player.ReportEvent
 import app.constellarr.tv.player.ReportState
+import app.constellarr.tv.player.VideoProblem
 
 const val CONVERTED_FALLBACK_BITRATE = 8_000_000L
 const val RESUME_MIN_SECONDS = 10.0
@@ -14,6 +16,9 @@ const val RESUME_MAX_FRACTION = 0.90
 const val UP_NEXT_WINDOW_SECONDS = 45.0
 const val SEEK_STEP_SECONDS = 10.0
 const val OVERLAY_AUTO_HIDE_MS = 4_000L
+
+// A start or seek that shows no frame for this long is reported as a failure instead of spinning forever.
+const val PLAYBACK_STALL_TIMEOUT_MS = 45_000L
 
 data class QualityOption(
     val label: String,
@@ -27,6 +32,41 @@ val QUALITY_OPTIONS: List<QualityOption> = listOf(
     QualityOption(label = "Converted · 8 Mbps", shortLabel = "Converted 8M", maxBitrate = 8_000_000L),
     QualityOption(label = "Converted · 3 Mbps", shortLabel = "Converted 3M", maxBitrate = 3_000_000L),
 )
+
+data class VideoProblemNotice(
+    val title: String,
+    val message: String,
+)
+
+private const val CONVERSION_OFFER =
+    "That takes work on the server and lowers the picture quality."
+
+private fun videoCodecLabel(codec: String): String = when (codec.lowercase()) {
+    "h264" -> "H.264"
+    "hevc" -> "HEVC"
+    "av1" -> "AV1"
+    "vp9" -> "VP9"
+    "vp8" -> "VP8"
+    "vc1" -> "VC-1"
+    "mpeg2video" -> "MPEG-2"
+    "mpeg4" -> "MPEG-4"
+    else -> codec.uppercase()
+}
+
+fun videoProblemNotice(problem: VideoProblem, video: OriginalVideo): VideoProblemNotice = when (problem) {
+    VideoProblem.NoHardwareDecoder -> VideoProblemNotice(
+        title = "This TV cannot play this file smoothly",
+        message = "Its video is ${videoCodecLabel(video.codec)} at ${video.width}×${video.height}, and this TV has no " +
+            "hardware decoder for that, so it would stutter or stay black. Jellyfin can convert it to a stream " +
+            "this TV plays. $CONVERSION_OFFER",
+    )
+
+    VideoProblem.DolbyVisionOnly -> VideoProblemNotice(
+        title = "This file would play in the wrong colours",
+        message = "Its video is Dolby Vision with no HDR10 or SDR version inside, which this player shows in green " +
+            "and purple. Jellyfin can convert it to a stream with the right colours. $CONVERSION_OFFER",
+    )
+}
 
 fun qualityButtonLabel(maxBitrate: Long?): String =
     QUALITY_OPTIONS.firstOrNull { it.maxBitrate == maxBitrate }?.shortLabel

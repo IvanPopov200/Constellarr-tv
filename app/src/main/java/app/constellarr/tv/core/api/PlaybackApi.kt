@@ -45,6 +45,15 @@ data class ExternalSubtitle(
     override fun toString(): String = "ExternalSubtitle(label=$label)"
 }
 
+// The video in the original file, as Jellyfin describes it.
+data class OriginalVideo(
+    val codec: String,
+    val width: Int,
+    val height: Int,
+    // Dolby Vision with no HDR10, HLG or SDR layer to fall back on.
+    val dolbyVisionOnly: Boolean,
+)
+
 data class PlaybackPlan(
     val session: JellyfinSession,
     val itemId: String,
@@ -58,6 +67,7 @@ data class PlaybackPlan(
     val artworkUrl: String,
     val durationSeconds: Double,
     val resumeSeconds: Double,
+    val originalVideo: OriginalVideo? = null,
 ) {
     override fun toString(): String =
         "PlaybackPlan(itemId=$itemId, method=$method, title=$title, durationSeconds=$durationSeconds)"
@@ -110,6 +120,9 @@ private data class JellyfinMediaStream(
     @SerialName("IsExternal") val isExternal: Boolean = false,
     @SerialName("Codec") val codec: String? = null,
     @SerialName("DisplayTitle") val displayTitle: String? = null,
+    @SerialName("Width") val width: Int? = null,
+    @SerialName("Height") val height: Int? = null,
+    @SerialName("VideoRangeType") val videoRangeType: String? = null,
 )
 
 @Serializable
@@ -195,12 +208,17 @@ object PlaybackApi {
         )
     }
 
-    private fun transcodeProfileBody(userId: String, maxBitrate: Long): JsonObject = buildJsonObject {
+    // No subtitle is chosen here either. Otherwise Jellyfin burns in the account's default one, and for that
+    // it first copies every subtitle track out of the file, which holds a large film back for minutes.
+    // Jellyfin reads the choice only beside a matching MediaSourceId.
+    private fun transcodeProfileBody(userId: String, mediaSourceId: String, maxBitrate: Long): JsonObject = buildJsonObject {
         put("UserId", userId)
+        put("MediaSourceId", mediaSourceId)
         put("MaxStreamingBitrate", maxBitrate)
         put("EnableDirectPlay", false)
         put("EnableDirectStream", false)
         put("EnableTranscoding", true)
+        put("SubtitleStreamIndex", -1)
         put(
             "DeviceProfile",
             buildJsonObject {
@@ -409,7 +427,7 @@ object PlaybackApi {
         val playbackBody = if (!converted) {
             originalProfileBody(session.userId, itemId)
         } else {
-            transcodeProfileBody(session.userId, maxBitrate)
+            transcodeProfileBody(session.userId, itemId, maxBitrate)
         }
 
         val itemDeferred = async {
@@ -488,6 +506,18 @@ object PlaybackApi {
                 )
             }
 
+        val originalVideo = source.mediaStreams
+            .firstOrNull { it.type == "Video" && !it.codec.isNullOrBlank() }
+            ?.let { video ->
+                OriginalVideo(
+                    codec = video.codec!!.lowercase(),
+                    width = video.width ?: 0,
+                    height = video.height ?: 0,
+                    // Jellyfin names every Dolby Vision file that has a fallback layer "DOVIWith…".
+                    dolbyVisionOnly = video.videoRangeType == "DOVI",
+                )
+            }
+
         val episodeTag = episodeCode(item.parentIndexNumber, item.indexNumber)
         val subtitle = if (target is PlaybackTarget.Episode) {
             listOfNotNull(
@@ -511,6 +541,7 @@ object PlaybackApi {
             artworkUrl = jellyfinUrl(base, "/Items/$encodedId/Images/Primary", mapOf("maxWidth" to "600")),
             durationSeconds = (item.runTimeTicks ?: 0L) / TICKS_PER_SECOND,
             resumeSeconds = (item.userData?.playbackPositionTicks ?: 0L) / TICKS_PER_SECOND,
+            originalVideo = originalVideo,
         )
     }
 
