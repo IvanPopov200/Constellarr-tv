@@ -1,0 +1,382 @@
+spu: fast RGBA bilinear scaling and off-vout-thread pre-rendering
+
+When a bitmap subtitle's original resolution differs from the display canvas
+(for example, 1080p PGS over 3832x1600 scope video), vout_subpictures invoked
+swscale's two-pass bicubic scaler (~220-270 ms on Cortex-A53). Furthermore,
+the SPU decoder delivers cues up to 500 ms before i_start, yet all text
+rasterization and bitmap scaling waited until the exact frame deadline on the
+vout thread.
+
+Add a single-pass fixed-point SWAR bilinear RGBA scaler (SpuScaleRgbaBilinear)
+with a 4-corner-equality fast skip (~4-7 ms vs ~250 ms), and pre-render static
+text cues (under a dedicated text_lock ordered after sys->lock) and RGBA bitmap
+scaling on the SPU decoder thread inside spu_PutSubpicture() once the vout
+target format is known. Dynamic updaters such as libass and karaoke regions
+remain handled on their regular paths.
+
+diff --git a/src/video_output/vout_subpictures.c b/src/video_output/vout_subpictures.c
+index 68dde84113..72c861307a 100644
+--- a/src/video_output/vout_subpictures.c
++++ b/src/video_output/vout_subpictures.c
+@@ -68,9 +68,16 @@ struct spu_private_t {
+     spu_heap_t   heap;
+ 
+     int channel;             /**< number of subpicture channels registered */
++    vlc_mutex_t text_lock;           /**< guards sys->text (ordered after sys->lock) */
+     filter_t *text;                              /**< text renderer module */
+     filter_t *scale_yuvp;                     /**< scaling module for YUVP */
+     filter_t *scale;                    /**< scaling module (all but YUVP) */
++
++    /* Cached render target format for off-vout-thread SPU pre-rendering */
++    bool           has_last_fmt;
++    video_format_t last_fmt_dst;
++    video_format_t last_fmt_src;
++    vlc_fourcc_t   last_chroma_list[8];
+     bool force_crop;                     /**< force cropping of subpicture */
+     struct {
+         int x;
+@@ -651,6 +658,102 @@ static void SpuSelectSubpictures(spu_t *spu,
+ 
+ 
+ 
++static picture_t *SpuScaleRgbaBilinear(picture_t *src, unsigned dst_w, unsigned dst_h)
++{
++    const unsigned src_w = src->format.i_visible_width;
++    const unsigned src_h = src->format.i_visible_height;
++    if (src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0)
++        return NULL;
++
++    video_format_t fmt = src->format;
++    fmt.i_width          = dst_w;
++    fmt.i_height         = dst_h;
++    fmt.i_visible_width  = dst_w;
++    fmt.i_visible_height = dst_h;
++    fmt.i_x_offset       = 0;
++    fmt.i_y_offset       = 0;
++
++    picture_t *dst = picture_NewFromFormat(&fmt);
++    if (!dst)
++        return NULL;
++
++    uint32_t *x_map = malloc(dst_w * 3 * sizeof(uint32_t));
++    if (!x_map) {
++        picture_Release(dst);
++        return NULL;
++    }
++    uint32_t *sx0_arr = x_map;
++    uint32_t *sx1_arr = x_map + dst_w;
++    uint32_t *wx_arr  = x_map + 2 * dst_w;
++
++    const uint64_t x_step = (dst_w > 1) ? (((uint64_t)(src_w - 1) << 16) / (dst_w - 1)) : 0;
++    const uint64_t y_step = (dst_h > 1) ? (((uint64_t)(src_h - 1) << 16) / (dst_h - 1)) : 0;
++
++    for (unsigned dx = 0; dx < dst_w; dx++) {
++        uint64_t fx = dx * x_step;
++        uint32_t x0 = (uint32_t)(fx >> 16);
++        uint32_t x1 = (x0 + 1 < src_w) ? (x0 + 1) : (src_w - 1);
++        sx0_arr[dx] = x0;
++        sx1_arr[dx] = x1;
++        wx_arr[dx]  = (uint32_t)((fx >> 8) & 0xFFu);
++    }
++
++    const uint8_t *src_base = src->p[0].p_pixels
++        + src->format.i_y_offset * src->p[0].i_pitch
++        + src->format.i_x_offset * src->p[0].i_pixel_pitch;
++    const int src_pitch = src->p[0].i_pitch;
++    uint8_t *dst_base = dst->p[0].p_pixels;
++    const int dst_pitch = dst->p[0].i_pitch;
++
++    for (unsigned dy = 0; dy < dst_h; dy++) {
++        uint64_t fy = dy * y_step;
++        uint32_t y0 = (uint32_t)(fy >> 16);
++        uint32_t y1 = (y0 + 1 < src_h) ? (y0 + 1) : (src_h - 1);
++        uint32_t wy = (uint32_t)((fy >> 8) & 0xFFu);
++        uint32_t ih = 256u - wy;
++
++        const uint32_t *row0 = (const uint32_t *)(src_base + y0 * src_pitch);
++        const uint32_t *row1 = (const uint32_t *)(src_base + y1 * src_pitch);
++        uint32_t *out = (uint32_t *)(dst_base + dy * dst_pitch);
++
++        for (unsigned dx = 0; dx < dst_w; dx++) {
++            const uint32_t x0 = sx0_arr[dx];
++            const uint32_t x1 = sx1_arr[dx];
++            const uint32_t p00 = row0[x0];
++            const uint32_t p01 = row0[x1];
++            const uint32_t p10 = row1[x0];
++            const uint32_t p11 = row1[x1];
++
++            if (p00 == p01 && p00 == p10 && p00 == p11) {
++                out[dx] = p00;
++                continue;
++            }
++            const uint32_t wx = wx_arr[dx];
++            const uint32_t iw = 256u - wx;
++
++            uint32_t rb00 = p00 & 0x00FF00FFu, ga00 = (p00 >> 8) & 0x00FF00FFu;
++            uint32_t rb01 = p01 & 0x00FF00FFu, ga01 = (p01 >> 8) & 0x00FF00FFu;
++            uint32_t rb10 = p10 & 0x00FF00FFu, ga10 = (p10 >> 8) & 0x00FF00FFu;
++            uint32_t rb11 = p11 & 0x00FF00FFu, ga11 = (p11 >> 8) & 0x00FF00FFu;
++
++            uint32_t rb0 = ((rb00 * iw + rb01 * wx + 0x00800080u) >> 8) & 0x00FF00FFu;
++            uint32_t rb1 = ((rb10 * iw + rb11 * wx + 0x00800080u) >> 8) & 0x00FF00FFu;
++            uint32_t rb  = ((rb0  * ih + rb1  * wy + 0x00800080u) >> 8) & 0x00FF00FFu;
++
++            uint32_t ga0 = ((ga00 * iw + ga01 * wx + 0x00800080u) >> 8) & 0x00FF00FFu;
++            uint32_t ga1 = ((ga10 * iw + ga11 * wx + 0x00800080u) >> 8) & 0x00FF00FFu;
++            uint32_t ga  = ((ga0  * ih + ga1  * wy + 0x00800080u) >> 8) & 0x00FF00FFu;
++
++            out[dx] = rb | (ga << 8);
++        }
++    }
++
++    free(x_map);
++    picture_CopyProperties(dst, src);
++    picture_Release(src);
++    return dst;
++}
++
+ /**
+  * It will transform the provided region into another region suitable for rendering.
+  */
+@@ -687,9 +790,17 @@ static void SpuRenderRegion(spu_t *spu,
+         if (region->fmt.space == COLOR_SPACE_UNDEF)
+             region->fmt.space = COLOR_SPACE_SRGB;
+ 
+-        SpuRenderText(spu, &restore_text, region,
+-                      chroma_list,
+-                      render_date - subpic->i_start);
++        vlc_mutex_lock(&sys->text_lock);
++        if (sys->text) {
++            sys->text->fmt_out.video.i_width          =
++            sys->text->fmt_out.video.i_visible_width  = subpic->i_original_picture_width;
++            sys->text->fmt_out.video.i_height         =
++            sys->text->fmt_out.video.i_visible_height = subpic->i_original_picture_height;
++            SpuRenderText(spu, &restore_text, region,
++                          chroma_list,
++                          render_date - subpic->i_start);
++        }
++        vlc_mutex_unlock(&sys->text_lock);
+ 
+         /* Check if the rendering has failed ... */
+         if (region->fmt.i_chroma == VLC_CODEC_TEXT)
+@@ -884,7 +995,15 @@ static void SpuRenderRegion(spu_t *spu,
+                 scale->fmt_out.video.i_visible_height =
+                     spu_scale_h(region->fmt.i_visible_height, scale_size);
+ 
+-                picture = scale->pf_video_filter(scale, picture);
++                if ((!convert_chroma || using_palette) &&
++                    picture->format.i_chroma == chroma_list[0] &&
++                    (picture->format.i_chroma == VLC_CODEC_RGBA ||
++                     picture->format.i_chroma == VLC_CODEC_BGRA ||
++                     picture->format.i_chroma == VLC_CODEC_ARGB)) {
++                    picture = SpuScaleRgbaBilinear(picture, dst_width, dst_height);
++                } else {
++                    picture = scale->pf_video_filter(scale, picture);
++                }
+                 if (!picture)
+                     msg_Err(spu, "scaling failed");
+             }
+@@ -1011,8 +1130,6 @@ static subpicture_t *SpuRenderSubpictures(spu_t *spu,
+                                           vlc_tick_t render_subtitle_date,
+                                           vlc_tick_t render_osd_date)
+ {
+-    spu_private_t *sys = spu->p;
+-
+     /* Count the number of regions and subtitle regions */
+     unsigned int subtitle_region_count = 0;
+     unsigned int region_count          = 0;
+@@ -1071,15 +1188,6 @@ static subpicture_t *SpuRenderSubpictures(spu_t *spu,
+             subpic->i_original_picture_height = fmt_src->i_visible_height;
+         }
+ 
+-        if (sys->text) {
+-            /* FIXME aspect ratio ? */
+-            sys->text->fmt_out.video.i_width          =
+-            sys->text->fmt_out.video.i_visible_width  = subpic->i_original_picture_width;
+-
+-            sys->text->fmt_out.video.i_height         =
+-            sys->text->fmt_out.video.i_visible_height = subpic->i_original_picture_height;
+-        }
+-
+         /* Render all regions
+          * We always transform non absolute subtitle into absolute one on the
+          * first rendering to allow good subtitle overlap support.
+@@ -1304,6 +1412,8 @@ spu_t *spu_Create(vlc_object_t *object, vout_thread_t *vout)
+ 
+     /* Initialize private fields */
+     vlc_mutex_init(&sys->lock);
++    vlc_mutex_init(&sys->text_lock);
++    sys->has_last_fmt = false;
+ 
+     SpuHeapInit(&sys->heap);
+ 
+@@ -1380,6 +1490,7 @@ void spu_Destroy(spu_t *spu)
+     /* Destroy all remaining subpictures */
+     SpuHeapClean(&sys->heap);
+ 
++    vlc_mutex_destroy(&sys->text_lock);
+     vlc_mutex_destroy(&sys->lock);
+ 
+     vlc_object_release(spu);
+@@ -1401,9 +1512,11 @@ void spu_Attach(spu_t *spu, vlc_object_t *input, bool attach)
+         vlc_mutex_lock(&spu->p->lock);
+         spu->p->input = input;
+ 
++        vlc_mutex_lock(&spu->p->text_lock);
+         if (spu->p->text)
+             FilterRelease(spu->p->text);
+         spu->p->text = SpuRenderCreateAndLoadText(spu);
++        vlc_mutex_unlock(&spu->p->text_lock);
+ 
+         vlc_mutex_unlock(&spu->p->lock);
+     } else {
+@@ -1441,6 +1554,124 @@ int spu_ProcessMouse(spu_t *spu,
+  * \param spu the subpicture unit object
+  * \param subpic the subpicture to display
+  */
++/* Pre-render upcoming text/RGBA subtitles on the SPU decoder thread during
++ * the 500ms lead time before i_start, keeping FreeType & scaling off vout. */
++static void SpuPreRenderSubpicture(spu_t *spu, subpicture_t *subpic)
++{
++    spu_private_t *sys = spu->p;
++    if (!subpic || !subpic->b_subtitle)
++        return;
++
++    video_format_t fmt_dst, fmt_src;
++    vlc_fourcc_t chroma_list[8];
++
++    vlc_mutex_lock(&sys->lock);
++    if (!sys->has_last_fmt || sys->last_chroma_list[0] == 0) {
++        vlc_mutex_unlock(&sys->lock);
++        return;
++    }
++    fmt_dst = sys->last_fmt_dst;
++    fmt_src = sys->last_fmt_src;
++    memcpy(chroma_list, sys->last_chroma_list, sizeof(chroma_list));
++    vlc_mutex_unlock(&sys->lock);
++
++    /* Case 1: Static text subtitle updaters (SRT/TX3G/USF/STL via substext.h).
++     * Skip ephemeral updaters like libass whose shared ASS_Renderer tracks state
++     * across timestamps. */
++    if (subpic->updater.pf_update != NULL) {
++        if (subpic->b_ephemer || subpic->p_region != NULL)
++            return;
++        subpicture_Update(subpic, &fmt_src, &fmt_dst, subpic->i_start);
++    }
++
++    if (!subpic->p_region)
++        return;
++
++    int orig_w = subpic->i_original_picture_width;
++    int orig_h = subpic->i_original_picture_height;
++    if (orig_w <= 0 || orig_h <= 0) {
++        orig_w = fmt_src.i_visible_width;
++        orig_h = fmt_src.i_visible_height;
++    }
++    if (orig_w <= 0 || orig_h <= 0)
++        return;
++
++    for (subpicture_region_t *region = subpic->p_region; region != NULL; region = region->p_next) {
++        if (region->fmt.i_chroma == VLC_CODEC_TEXT && region->p_text != NULL) {
++            video_format_t fmt_original = region->fmt;
++            if (region->fmt.transfer == TRANSFER_FUNC_UNDEF)
++                region->fmt.transfer = TRANSFER_FUNC_SRGB;
++            if (region->fmt.primaries == COLOR_PRIMARIES_UNDEF)
++                region->fmt.primaries = COLOR_PRIMARIES_SRGB;
++            if (region->fmt.space == COLOR_SPACE_UNDEF)
++                region->fmt.space = COLOR_SPACE_SRGB;
++
++            bool restore_text = false;
++            vlc_mutex_lock(&sys->text_lock);
++            if (sys->text && sys->text->p_module) {
++                sys->text->fmt_out.video.i_width          =
++                sys->text->fmt_out.video.i_visible_width  = orig_w;
++                sys->text->fmt_out.video.i_height         =
++                sys->text->fmt_out.video.i_visible_height = orig_h;
++                SpuRenderText(spu, &restore_text, region, chroma_list, 0);
++            }
++            vlc_mutex_unlock(&sys->text_lock);
++
++            if (restore_text) {
++                if (region->p_picture) {
++                    picture_Release(region->p_picture);
++                    region->p_picture = NULL;
++                }
++                if (region->p_private) {
++                    subpicture_region_private_Delete(region->p_private);
++                    region->p_private = NULL;
++                }
++                region->fmt = fmt_original;
++            }
++        } else if (region->fmt.i_chroma == chroma_list[0] &&
++                   (region->fmt.i_chroma == VLC_CODEC_RGBA ||
++                    region->fmt.i_chroma == VLC_CODEC_BGRA ||
++                    region->fmt.i_chroma == VLC_CODEC_ARGB) &&
++                   region->p_picture != NULL &&
++                   region->p_private == NULL) {
++            /* Lock-free pre-scaling for PGS/RGBA bitmaps */
++            video_format_t region_fmt = region->fmt;
++            if (region_fmt.i_sar_num <= 0 || region_fmt.i_sar_den <= 0) {
++                const uint64_t i_sar_num = (uint64_t)fmt_dst.i_visible_width *
++                                           fmt_dst.i_sar_num * orig_h;
++                const uint64_t i_sar_den = (uint64_t)fmt_dst.i_visible_height *
++                                           fmt_dst.i_sar_den * orig_w;
++                vlc_ureduce(&region_fmt.i_sar_num, &region_fmt.i_sar_den,
++                            i_sar_num, i_sar_den, 65536);
++            }
++            spu_scale_t scale = spu_scale_createq(
++                (int64_t)fmt_dst.i_visible_height * fmt_dst.i_sar_den * region_fmt.i_sar_num,
++                (int64_t)orig_h * fmt_dst.i_sar_num * region_fmt.i_sar_den,
++                fmt_dst.i_visible_height,
++                orig_h);
++            if (scale.w > 0 && scale.h > 0 &&
++                (scale.w != SCALE_UNIT || scale.h != SCALE_UNIT)) {
++                const unsigned dst_w = spu_scale_w(region->fmt.i_visible_width, scale);
++                const unsigned dst_h = spu_scale_h(region->fmt.i_visible_height, scale);
++                if (dst_w > 0 && dst_h > 0 &&
++                    (dst_w != region->p_picture->format.i_visible_width ||
++                     dst_h != region->p_picture->format.i_visible_height)) {
++                    picture_t *pic = region->p_picture;
++                    picture_Hold(pic);
++                    pic = SpuScaleRgbaBilinear(pic, dst_w, dst_h);
++                    if (pic) {
++                        region->p_private = subpicture_region_private_New(&pic->format);
++                        if (region->p_private)
++                            region->p_private->p_picture = pic;
++                        else
++                            picture_Release(pic);
++                    }
++                }
++            }
++        }
++    }
++}
++
+ void spu_PutSubpicture(spu_t *spu, subpicture_t *subpic)
+ {
+     spu_private_t *sys = spu->p;
+@@ -1512,6 +1743,9 @@ void spu_PutSubpicture(spu_t *spu, subpicture_t *subpic)
+     for (subpicture_region_t *r = subpic->p_region; r != NULL; r = r->p_next)
+         assert(r->p_private == NULL);
+ 
++    /* Pre-render text/RGBA scaling off the vout thread while ahead of i_start */
++    SpuPreRenderSubpicture(spu, subpic);
++
+     /* */
+     vlc_mutex_lock(&sys->lock);
+     if (SpuHeapPush(&sys->heap, subpic)) {
+@@ -1583,6 +1817,14 @@ subpicture_t *spu_Render(spu_t *spu,
+ 
+     vlc_mutex_lock(&sys->lock);
+ 
++    sys->last_fmt_dst = *fmt_dst;
++    sys->last_fmt_src = *fmt_src;
++    size_t ci = 0;
++    for (; chroma_list[ci] != 0 && ci < ARRAY_SIZE(sys->last_chroma_list) - 1; ci++)
++        sys->last_chroma_list[ci] = chroma_list[ci];
++    sys->last_chroma_list[ci] = 0;
++    sys->has_last_fmt = true;
++
+     unsigned int subpicture_count;
+     subpicture_t *subpicture_array[VOUT_MAX_SUBPICTURES];
+ 

@@ -1,0 +1,647 @@
+android-display: cap subtitle surface, fast-blit, and upload asynchronously
+
+On Android TV with opaque MediaCodec direct rendering, android/display.c
+performed subtitle surface setup, ANativeWindow_lock, full-region memset,
+read-modify-write filter_Blend onto write-combined Gralloc buffers, and
+ANativeWindow_unlockAndPost synchronously on the vout thread before releasing
+the video frame. At 4K it also sized the subtitle surface to 3840x2160 and
+missed in-place ASS animations when bounds and order stayed unchanged.
+
+Cap the Android subtitle surface at 1920x1080 (aspect-preserved) matching the
+SPU canvas, move AndroidOpaquePicture_ReleaseAtTime ahead of subtitle work,
+replace read-modify-write blending with write-only row memcpy onto freshly
+cleared buffers (falling back to filter_Blend only for overlapping or non-RGBA
+regions), track up to 4 per-buffer dirty rects (fixing the bottom > height
+bounds check), hash region picture pointers and render generations for change
+detection, and offload all subtitle surface locking, clearing, blitting, and
+posting to a dedicated latest-wins android-sub worker thread.
+
+On a Philips 55PUS7354 (MediaTek MT5887, Android 12, armeabi-v7a), combined
+with patches 0003-0006, this eliminates subtitle frame drops across 1080p and
+4K SRT, ASS, and PGS playback (0 dropped frames vs 17-37% baseline) and brings
+vout-thread spikes from 289-568 ms down to 3-8 ms.
+
+diff --git a/modules/video_output/android/display.c b/modules/video_output/android/display.c
+index 25cef43abd..bd3e4fce66 100644
+--- a/modules/video_output/android/display.c
++++ b/modules/video_output/android/display.c
+@@ -54,7 +54,7 @@
+ static int  Open (vlc_object_t *);
+ static int  OpenOpaque (vlc_object_t *);
+ static void Close(vlc_object_t *);
+-static void SubpicturePrepare(vout_display_t *vd, subpicture_t *subpicture);
++static void *SubpictureUploadWorker(void *data);
+ 
+ vlc_module_begin()
+     set_category(CAT_VIDEO)
+@@ -105,11 +105,13 @@ struct android_window
+     native_window_priv *p_surface_priv;
+ };
+ 
++#define MAX_SUB_DIRTY_RECTS 4
+ typedef struct buffer_bounds buffer_bounds;
+ struct buffer_bounds
+ {
+     uint8_t *p_pixels;
+-    ARect bounds;
++    ARect    rects[MAX_SUB_DIRTY_RECTS];
++    int      i_count;
+ };
+ 
+ struct vout_display_sys_t
+@@ -135,6 +137,20 @@ struct vout_display_sys_t
+     buffer_bounds *p_sub_buffer_bounds;
+     int64_t i_sub_last_order;
+     ARect sub_last_region;
++    uint64_t i_sub_last_sig;
++    bool b_sub_sent_visible;
++
++    /* Async subtitle uploader thread */
++    vlc_thread_t  sub_thread;
++    bool          b_sub_thread_running;
++    vlc_mutex_t   sub_lock;
++    vlc_cond_t    sub_cond;
++    bool          b_sub_stop;
++    bool          b_sub_pending_valid;
++    subpicture_t *p_sub_pending;
++    bool          b_sub_fmt_dirty;
++    unsigned      i_sub_target_w;
++    unsigned      i_sub_target_h;
+ 
+     bool b_has_subpictures;
+ 
+@@ -263,29 +279,52 @@ static void FixSubtitleFormat(vout_display_sys_t *sys)
+         aspect = i_video_width / (double) i_video_height;
+     }
+ 
+-    if (i_display_width / aspect < i_display_height) {
+-        i_width = i_display_width;
+-        i_height = i_display_width / aspect;
++    if (i_display_width > 0 && i_display_height > 0) {
++        if (i_display_width / aspect < i_display_height) {
++            i_width = i_display_width;
++            i_height = (int)(i_display_width / aspect);
++        } else {
++            i_width = (int)(i_display_height * aspect);
++            i_height = i_display_height;
++        }
+     } else {
+-        i_width = i_display_height * aspect;
+-        i_height = i_display_height;
+-    }
+-
+-    // Use the biggest size available
+-    if (i_width * i_height < i_video_width * i_video_height) {
+         i_width = i_video_width;
+         i_height = i_video_height;
+     }
+ 
+-    p_subfmt->i_width =
+-    p_subfmt->i_visible_width = i_width;
+-    p_subfmt->i_height =
+-    p_subfmt->i_visible_height = i_height;
+-    p_subfmt->i_x_offset = 0;
+-    p_subfmt->i_y_offset = 0;
+-    p_subfmt->i_sar_num = 1;
+-    p_subfmt->i_sar_den = 1;
+-    sys->b_sub_invalid = true;
++    /* Cap subtitle surface at 1080p: Android TV UI surfaces are 1080p and HWC scales
++     * 1080p subtitles cleanly onto 4K panels with zero CPU cost. */
++    if (i_width > 1920 || i_height > 1080) {
++        if ((int64_t)i_width * 1080 > (int64_t)1920 * i_height) {
++            i_height = (int)((int64_t)i_height * 1920 / i_width);
++            i_width = 1920;
++        } else {
++            i_width = (int)((int64_t)i_width * 1080 / i_height);
++            i_height = 1080;
++        }
++    }
++    if (i_width <= 0) i_width = 1;
++    if (i_height <= 0) i_height = 1;
++
++    if (sys->b_sub_thread_running) {
++        vlc_mutex_lock(&sys->sub_lock);
++        sys->i_sub_target_w = (unsigned)i_width;
++        sys->i_sub_target_h = (unsigned)i_height;
++        sys->b_sub_fmt_dirty = true;
++        vlc_mutex_unlock(&sys->sub_lock);
++    } else {
++        p_subfmt->i_width =
++        p_subfmt->i_visible_width = i_width;
++        p_subfmt->i_height =
++        p_subfmt->i_visible_height = i_height;
++        p_subfmt->i_x_offset = 0;
++        p_subfmt->i_y_offset = 0;
++        p_subfmt->i_sar_num = 1;
++        p_subfmt->i_sar_den = 1;
++        sys->i_sub_target_w = (unsigned)i_width;
++        sys->i_sub_target_h = (unsigned)i_height;
++        sys->b_sub_invalid = true;
++    }
+ }
+ 
+ #define ALIGN_16_PIXELS( x ) ( ( ( x ) + 15 ) / 16 * 16 )
+@@ -710,6 +749,17 @@ static int OpenCommon(vout_display_t *vd)
+         FixSubtitleFormat(sys);
+         sys->i_sub_last_order = -1;
+ 
++        vlc_mutex_init(&sys->sub_lock);
++        vlc_cond_init(&sys->sub_cond);
++        if (vlc_clone(&sys->sub_thread, SubpictureUploadWorker, vd,
++                      VLC_THREAD_PRIORITY_OUTPUT) == 0) {
++            sys->b_sub_thread_running = true;
++        } else {
++            msg_Warn(vd, "failed to create async subtitle thread");
++            vlc_cond_destroy(&sys->sub_cond);
++            vlc_mutex_destroy(&sys->sub_lock);
++        }
++
+         /* Export the subpicture capability of this vout. */
+         vd->info.subpicture_chromas = subpicture_chromas;
+     }
+@@ -811,12 +861,21 @@ static void Close(vlc_object_t *p_this)
+     vout_display_t *vd = (vout_display_t *)p_this;
+     vout_display_sys_t *sys = vd->sys;
+ 
+-    /* Check if SPU regions have been properly cleared, and clear them if they
+-     * were not. */
+-    if (sys->b_has_subpictures)
++    /* Shut down async subtitle uploader thread cleanly before freeing surfaces */
++    if (sys->b_sub_thread_running)
+     {
+-        SubpicturePrepare(vd, NULL);
+-        AndroidWindow_UnlockPicture(sys, sys->p_sub_window, sys->p_sub_pic, true);
++        vlc_mutex_lock(&sys->sub_lock);
++        sys->b_sub_stop = true;
++        vlc_cond_signal(&sys->sub_cond);
++        vlc_mutex_unlock(&sys->sub_lock);
++        vlc_join(sys->sub_thread, NULL);
++        sys->b_sub_thread_running = false;
++        if (sys->p_sub_pending) {
++            subpicture_Delete(sys->p_sub_pending);
++            sys->p_sub_pending = NULL;
++        }
++        vlc_cond_destroy(&sys->sub_cond);
++        vlc_mutex_destroy(&sys->sub_lock);
+     }
+ 
+     if (sys->pool)
+@@ -969,45 +1028,81 @@ static void SubtitleRegionToBounds(subpicture_t *subpicture,
+     }
+ }
+ 
+-static void SubtitleGetDirtyBounds(vout_display_t *vd,
+-                                   subpicture_t *subpicture,
+-                                   ARect *p_out_bounds)
++static void SubtitleStoreDirtyRects(subpicture_t *subpicture,
++                                    ARect *rects, int *pi_count)
++{
++    if (!subpicture) {
++        *pi_count = 0;
++        return;
++    }
++    int count = 0;
++    for (subpicture_region_t *r = subpicture->p_region; r != NULL; r = r->p_next) {
++        ARect nb;
++        nb.left = r->i_x < 0 ? 0 : r->i_x;
++        nb.top = r->i_y < 0 ? 0 : r->i_y;
++        nb.right = r->i_x + (int)r->fmt.i_visible_width;
++        nb.bottom = r->i_y + (int)r->fmt.i_visible_height;
++        if (nb.right <= nb.left || nb.bottom <= nb.top)
++            continue;
++        if (count < MAX_SUB_DIRTY_RECTS) {
++            rects[count++] = nb;
++        } else {
++            /* Collapse into union in slot 0 */
++            for (int k = 1; k < count; k++) {
++                if (rects[k].left < rects[0].left) rects[0].left = rects[k].left;
++                if (rects[k].top < rects[0].top) rects[0].top = rects[k].top;
++                if (rects[k].right > rects[0].right) rects[0].right = rects[k].right;
++                if (rects[k].bottom > rects[0].bottom) rects[0].bottom = rects[k].bottom;
++            }
++            if (nb.left < rects[0].left) rects[0].left = nb.left;
++            if (nb.top < rects[0].top) rects[0].top = nb.top;
++            if (nb.right > rects[0].right) rects[0].right = nb.right;
++            if (nb.bottom > rects[0].bottom) rects[0].bottom = nb.bottom;
++            count = 1;
++        }
++    }
++    *pi_count = count;
++}
++
++static void SubtitleGetDirtyRects(vout_display_t *vd,
++                                  subpicture_t *subpicture,
++                                  ARect *p_out_rects, int *pi_out_count)
+ {
+     vout_display_sys_t *sys = vd->sys;
+     int i = 0;
+     bool b_found = false;
+ 
+-    /* Try to find last bounds set by current locked buffer.
+-     * Indeed, even if we can lock only one buffer at a time, differents
+-     * buffers can be locked. This functions will find the last bounds set by
+-     * the current buffer. */
+     if (sys->p_sub_buffer_bounds) {
+         for (; sys->p_sub_buffer_bounds[i].p_pixels != NULL; ++i) {
+             buffer_bounds *p_bb = &sys->p_sub_buffer_bounds[i];
+             if (p_bb->p_pixels == sys->p_sub_pic->p[0].p_pixels) {
+-                *p_out_bounds = p_bb->bounds;
+-                b_found = true;
++                bool valid = (p_bb->i_count >= 0 && p_bb->i_count <= MAX_SUB_DIRTY_RECTS);
++                for (int k = 0; valid && k < p_bb->i_count; k++) {
++                    if (p_bb->rects[k].left < 0 || p_bb->rects[k].top < 0 ||
++                        p_bb->rects[k].right < 0 || p_bb->rects[k].bottom < 0 ||
++                        (unsigned)p_bb->rects[k].right > sys->p_sub_pic->format.i_width ||
++                        (unsigned)p_bb->rects[k].bottom > sys->p_sub_pic->format.i_height)
++                        valid = false;
++                }
++                if (valid) {
++                    for (int k = 0; k < p_bb->i_count; k++)
++                        p_out_rects[k] = p_bb->rects[k];
++                    *pi_out_count = p_bb->i_count;
++                    b_found = true;
++                }
+                 break;
+             }
+         }
+     }
+ 
+-    if (!b_found
+-     || p_out_bounds->left < 0
+-     || p_out_bounds->right < 0
+-     || (unsigned int) p_out_bounds->right > sys->p_sub_pic->format.i_width
+-     || p_out_bounds->bottom < 0
+-     || p_out_bounds->top < 0
+-     || (unsigned int) p_out_bounds->top > sys->p_sub_pic->format.i_height)
+-    {
+-        /* default is full picture */
+-        p_out_bounds->left = 0;
+-        p_out_bounds->top = 0;
+-        p_out_bounds->right = sys->p_sub_pic->format.i_width;
+-        p_out_bounds->bottom = sys->p_sub_pic->format.i_height;
++    if (!b_found) {
++        p_out_rects[0].left = 0;
++        p_out_rects[0].top = 0;
++        p_out_rects[0].right = (int)sys->p_sub_pic->format.i_width;
++        p_out_rects[0].bottom = (int)sys->p_sub_pic->format.i_height;
++        *pi_out_count = 1;
+     }
+ 
+-    /* buffer not found, add it to the array */
+     if (!sys->p_sub_buffer_bounds
+      || sys->p_sub_buffer_bounds[i].p_pixels == NULL) {
+         buffer_bounds *p_bb = realloc(sys->p_sub_buffer_bounds,
+@@ -1019,62 +1114,140 @@ static void SubtitleGetDirtyBounds(vout_display_t *vd,
+         }
+     }
+ 
+-    /* set buffer bounds */
+     if (sys->p_sub_buffer_bounds
+-     && sys->p_sub_buffer_bounds[i].p_pixels != NULL)
+-        SubtitleRegionToBounds(subpicture, &sys->p_sub_buffer_bounds[i].bounds);
++     && sys->p_sub_buffer_bounds[i].p_pixels != NULL) {
++        SubtitleStoreDirtyRects(subpicture,
++                                sys->p_sub_buffer_bounds[i].rects,
++                                &sys->p_sub_buffer_bounds[i].i_count);
++    }
+ }
+ 
+-static void SubpicturePrepare(vout_display_t *vd, subpicture_t *subpicture)
++static uint64_t SubtitleSignature(const subpicture_t *subpicture, const ARect *bounds)
+ {
+-    vout_display_sys_t *sys = vd->sys;
+-    ARect memset_bounds;
+-
+-    SubtitleRegionToBounds(subpicture, &memset_bounds);
+-
+-    if( subpicture )
+-    {
+-        if( subpicture->i_order == sys->i_sub_last_order
+-         && memcmp( &memset_bounds, &sys->sub_last_region, sizeof(ARect) ) == 0 )
+-            return;
+-
+-        sys->i_sub_last_order = subpicture->i_order;
+-        sys->sub_last_region = memset_bounds;
++    if (!subpicture)
++        return 0;
++    uint64_t h = (uint64_t)subpicture->i_order * 0x9E3779B97F4A7C15ULL;
++    h ^= ((uint64_t)(uint32_t)bounds->left << 32) | (uint32_t)bounds->top;
++    h ^= (((uint64_t)(uint32_t)bounds->right << 32) | (uint32_t)bounds->bottom) * 0xBF58476D1CE4E5B9ULL;
++    h ^= (uint64_t)subpicture->i_alpha * 0x94D049BB133111EBULL;
++    for (const subpicture_region_t *r = subpicture->p_region; r != NULL; r = r->p_next) {
++        h ^= (uint64_t)(uintptr_t)r->p_picture;
++        h *= 0x9E3779B97F4A7C15ULL;
++        h ^= ((uint64_t)(uint32_t)r->i_x << 32) ^ ((uint64_t)(uint32_t)r->i_y << 16) ^ (uint64_t)r->i_alpha;
++        if (r->p_picture) {
++            h ^= (uint64_t)(uintptr_t)r->p_picture->p[0].p_pixels;
++            h ^= (uint64_t)r->p_picture->date * 0x9E3779B97F4A7C15ULL;
++        }
+     }
++    return h;
++}
+ 
+-    if (AndroidWindow_LockPicture(sys, sys->p_sub_window, sys->p_sub_pic) != 0)
+-        return;
+-
+-    /* Clear the subtitles surface. */
+-    SubtitleGetDirtyBounds(vd, subpicture, &memset_bounds);
+-    const int x_pixels_offset = memset_bounds.left
+-                                * sys->p_sub_pic->p[0].i_pixel_pitch;
+-    const int i_line_size = (memset_bounds.right - memset_bounds.left)
+-                            * sys->p_sub_pic->p->i_pixel_pitch;
+-    for (int y = memset_bounds.top; y < memset_bounds.bottom; y++)
+-        memset(&sys->p_sub_pic->p[0].p_pixels[y * sys->p_sub_pic->p[0].i_pitch
+-                                              + x_pixels_offset], 0, i_line_size);
+-
+-    if (subpicture)
+-        picture_BlendSubpicture(sys->p_sub_pic, sys->p_spu_blend, subpicture);
++static inline unsigned sub_div255(unsigned v)
++{
++    return ((v >> 8) + v + 1) >> 8;
+ }
+ 
+-static picture_pool_t *Pool(vout_display_t *vd, unsigned requested_count)
++static void SubtitleBlitFast(vout_display_sys_t *sys, subpicture_t *subpicture)
+ {
+-    vout_display_sys_t *sys = vd->sys;
++    picture_t *dst = sys->p_sub_pic;
++    const int dst_w = (int)dst->format.i_visible_width;
++    const int dst_h = (int)dst->format.i_visible_height;
++    const int dst_pitch = dst->p[0].i_pitch;
++    uint8_t *dst_base = dst->p[0].p_pixels;
++
++    ARect drawn[16];
++    int drawn_count = 0;
++
++    for (subpicture_region_t *r = subpicture->p_region; r != NULL; r = r->p_next) {
++        if (!r->p_picture)
++            continue;
++        const int alpha = subpicture->i_alpha * r->i_alpha / 255;
++        if (alpha <= 0)
++            continue;
++
++        const int x0 = r->i_x;
++        const int y0 = r->i_y;
++        int w = (int)r->fmt.i_visible_width;
++        int h = (int)r->fmt.i_visible_height;
++        if (x0 < 0 || y0 < 0 || x0 >= dst_w || y0 >= dst_h || w <= 0 || h <= 0)
++            continue;
++        if (x0 + w > dst_w) w = dst_w - x0;
++        if (y0 + h > dst_h) h = dst_h - y0;
++
++        bool overlaps = false;
++        if (drawn_count >= 16) {
++            overlaps = true;
++        } else {
++            for (int k = 0; k < drawn_count; k++) {
++                if (x0 < drawn[k].right && x0 + w > drawn[k].left &&
++                    y0 < drawn[k].bottom && y0 + h > drawn[k].top) {
++                    overlaps = true;
++                    break;
++                }
++            }
++        }
+ 
+-    if (sys->pool == NULL)
+-        sys->pool = PoolAlloc(vd, requested_count);
+-    return sys->pool;
++        if (!overlaps && r->fmt.i_chroma == VLC_CODEC_RGBA &&
++            dst->format.i_chroma == VLC_CODEC_RGBA) {
++            const uint8_t *src_base = r->p_picture->p[0].p_pixels
++                + r->fmt.i_y_offset * r->p_picture->p[0].i_pitch
++                + r->fmt.i_x_offset * 4;
++            const int src_pitch = r->p_picture->p[0].i_pitch;
++            uint8_t *out_row = dst_base + y0 * dst_pitch + x0 * 4;
++
++            if (alpha >= 255) {
++                const size_t row_bytes = (size_t)w * 4;
++                for (int y = 0; y < h; y++) {
++                    memcpy(out_row, src_base, row_bytes);
++                    out_row += dst_pitch;
++                    src_base += src_pitch;
++                }
++            } else {
++                for (int y = 0; y < h; y++) {
++                    const uint32_t *s32 = (const uint32_t *)src_base;
++                    uint32_t *d32 = (uint32_t *)out_row;
++                    for (int x = 0; x < w; x++) {
++                        uint32_t px = s32[x];
++                        uint32_t a = sub_div255((px >> 24) * (unsigned)alpha);
++                        d32[x] = (px & 0x00FFFFFFu) | (a << 24);
++                    }
++                    out_row += dst_pitch;
++                    src_base += src_pitch;
++                }
++            }
++            if (drawn_count < 16) {
++                drawn[drawn_count].left   = x0;
++                drawn[drawn_count].top    = y0;
++                drawn[drawn_count].right  = x0 + w;
++                drawn[drawn_count].bottom = y0 + h;
++                drawn_count++;
++            }
++        } else {
++            /* Rare overlapping or non-RGBA region: fall back to blend filter */
++            if (!filter_ConfigureBlend(sys->p_spu_blend, dst->format.i_width,
++                                       dst->format.i_height, &r->fmt)) {
++                filter_Blend(sys->p_spu_blend, dst, r->i_x, r->i_y, r->p_picture, alpha);
++            }
++        }
++    }
+ }
+ 
+-static void Prepare(vout_display_t *vd, picture_t *picture,
+-                    subpicture_t *subpicture)
++static void SubpictureUploadCpu(vout_display_t *vd, subpicture_t *subpicture)
+ {
+     vout_display_sys_t *sys = vd->sys;
+-    VLC_UNUSED(picture);
++    if (!sys->p_sub_window)
++        return;
+ 
+-    if (subpicture && sys->p_sub_window) {
++    if (subpicture) {
++        if (subpicture->i_original_picture_width > 0 &&
++            subpicture->i_original_picture_height > 0 &&
++            (sys->p_sub_window->fmt.i_visible_width != (unsigned)subpicture->i_original_picture_width ||
++             sys->p_sub_window->fmt.i_visible_height != (unsigned)subpicture->i_original_picture_height)) {
++            video_format_t *p_subfmt = &sys->p_sub_window->fmt;
++            p_subfmt->i_width = p_subfmt->i_visible_width = subpicture->i_original_picture_width;
++            p_subfmt->i_height = p_subfmt->i_visible_height = subpicture->i_original_picture_height;
++            sys->b_sub_invalid = true;
++        }
+         if (sys->b_sub_invalid) {
+             sys->b_sub_invalid = false;
+             if (sys->p_sub_pic) {
+@@ -1095,24 +1268,113 @@ static void Prepare(vout_display_t *vd, picture_t *picture,
+         if (!sys->p_spu_blend && sys->p_sub_pic)
+             sys->p_spu_blend = filter_NewBlend(VLC_OBJECT(vd),
+                                                &sys->p_sub_pic->format);
++        if (!sys->p_sub_pic || !sys->p_spu_blend)
++            return;
++        sys->b_has_subpictures = true;
++    } else if (!sys->b_has_subpictures || !sys->p_sub_pic) {
++        return;
++    }
+ 
+-        if (sys->p_sub_pic && sys->p_spu_blend)
+-            sys->b_has_subpictures = true;
++    if (AndroidWindow_LockPicture(sys, sys->p_sub_window, sys->p_sub_pic) != 0)
++        return;
++
++    ARect dirty_rects[MAX_SUB_DIRTY_RECTS];
++    int dirty_count = 0;
++    SubtitleGetDirtyRects(vd, subpicture, dirty_rects, &dirty_count);
++    for (int k = 0; k < dirty_count; k++) {
++        ARect b = dirty_rects[k];
++        if (b.left < 0) b.left = 0;
++        if (b.top < 0) b.top = 0;
++        if ((unsigned)b.right > sys->p_sub_pic->format.i_width)
++            b.right = (int)sys->p_sub_pic->format.i_width;
++        if ((unsigned)b.bottom > sys->p_sub_pic->format.i_height)
++            b.bottom = (int)sys->p_sub_pic->format.i_height;
++        if (b.right > b.left && b.bottom > b.top) {
++            const int x_pixels_offset = b.left * sys->p_sub_pic->p[0].i_pixel_pitch;
++            const int i_line_size = (b.right - b.left) * sys->p_sub_pic->p[0].i_pixel_pitch;
++            for (int y = b.top; y < b.bottom; y++)
++                memset(&sys->p_sub_pic->p[0].p_pixels[y * sys->p_sub_pic->p[0].i_pitch
++                                                      + x_pixels_offset], 0, i_line_size);
++        }
+     }
+-    /* As long as no subpicture was received, do not call
+-       SubpictureDisplay since JNI calls and clearing the subtitles
+-       surface are expensive operations. */
+-    if (sys->b_has_subpictures)
+-    {
+-        SubpicturePrepare(vd, subpicture);
+-        if (!subpicture)
+-        {
+-            /* The surface has been cleared and there is no new
+-               subpicture to upload, do not clear again until a new
+-               subpicture is received. */
+-            sys->b_has_subpictures = false;
++
++    if (subpicture) {
++        SubtitleBlitFast(sys, subpicture);
++    } else {
++        sys->b_has_subpictures = false;
++    }
++
++    AndroidWindow_UnlockPicture(sys, sys->p_sub_window, sys->p_sub_pic, true);
++}
++
++static void *SubpictureUploadWorker(void *data)
++{
++    vout_display_t *vd = (vout_display_t *)data;
++    vout_display_sys_t *sys = vd->sys;
++
++    for (;;) {
++        vlc_mutex_lock(&sys->sub_lock);
++        while (!sys->b_sub_stop && !sys->b_sub_pending_valid)
++            vlc_cond_wait(&sys->sub_cond, &sys->sub_lock);
++
++        if (sys->b_sub_stop) {
++            subpicture_t *leftover = sys->p_sub_pending;
++            sys->p_sub_pending = NULL;
++            sys->b_sub_pending_valid = false;
++            vlc_mutex_unlock(&sys->sub_lock);
++            if (leftover)
++                subpicture_Delete(leftover);
++            break;
++        }
++
++        subpicture_t *subpic = sys->p_sub_pending;
++        sys->p_sub_pending = NULL;
++        sys->b_sub_pending_valid = false;
++        bool fmt_dirty = sys->b_sub_fmt_dirty;
++        unsigned target_w = sys->i_sub_target_w;
++        unsigned target_h = sys->i_sub_target_h;
++        sys->b_sub_fmt_dirty = false;
++        vlc_mutex_unlock(&sys->sub_lock);
++
++        if (fmt_dirty && sys->p_sub_window) {
++            video_format_t *p_subfmt = &sys->p_sub_window->fmt;
++            p_subfmt->i_width = p_subfmt->i_visible_width = target_w;
++            p_subfmt->i_height = p_subfmt->i_visible_height = target_h;
++            p_subfmt->i_x_offset = 0;
++            p_subfmt->i_y_offset = 0;
++            p_subfmt->i_sar_num = 1;
++            p_subfmt->i_sar_den = 1;
++            sys->b_sub_invalid = true;
+         }
++
++        SubpictureUploadCpu(vd, subpic);
++
++        if (subpic)
++            subpicture_Delete(subpic);
+     }
++
++    /* Clear any visible subtitle before shutting down */
++    if (sys->b_has_subpictures && sys->p_sub_pic)
++        SubpictureUploadCpu(vd, NULL);
++
++    return NULL;
++}
++
++static picture_pool_t *Pool(vout_display_t *vd, unsigned requested_count)
++{
++    vout_display_sys_t *sys = vd->sys;
++
++    if (sys->pool == NULL)
++        sys->pool = PoolAlloc(vd, requested_count);
++    return sys->pool;
++}
++
++static void Prepare(vout_display_t *vd, picture_t *picture,
++                    subpicture_t *subpicture)
++{
++    vout_display_sys_t *sys = vd->sys;
++    VLC_UNUSED(subpicture);
++
+     if (sys->p_window->b_opaque
+      && AndroidOpaquePicture_CanReleaseAtTime(picture->p_sys))
+     {
+@@ -1139,9 +1401,40 @@ static void Display(vout_display_t *vd, picture_t *picture,
+ 
+     picture_Release(picture);
+ 
+-    if (sys->p_sub_pic)
+-        AndroidWindow_UnlockPicture(sys, sys->p_sub_window, sys->p_sub_pic,
+-                                    true);
++    if (sys->b_sub_thread_running) {
++        bool dispatch = false;
++        if (subpicture) {
++            ARect bounds;
++            SubtitleRegionToBounds(subpicture, &bounds);
++            uint64_t sig = SubtitleSignature(subpicture, &bounds);
++            if (!sys->b_sub_sent_visible ||
++                sig != sys->i_sub_last_sig ||
++                subpicture->i_order != sys->i_sub_last_order ||
++                memcmp(&bounds, &sys->sub_last_region, sizeof(ARect)) != 0) {
++                sys->b_sub_sent_visible = true;
++                sys->i_sub_last_order = subpicture->i_order;
++                sys->sub_last_region = bounds;
++                sys->i_sub_last_sig = sig;
++                dispatch = true;
++            }
++        } else if (sys->b_sub_sent_visible) {
++            sys->b_sub_sent_visible = false;
++            sys->i_sub_last_sig = 0;
++            dispatch = true;
++        }
++
++        if (dispatch) {
++            vlc_mutex_lock(&sys->sub_lock);
++            subpicture_t *stale = sys->p_sub_pending;
++            sys->p_sub_pending = subpicture;
++            sys->b_sub_pending_valid = true;
++            vlc_cond_signal(&sys->sub_cond);
++            vlc_mutex_unlock(&sys->sub_lock);
++            if (stale)
++                subpicture_Delete(stale);
++            subpicture = NULL;
++        }
++    }
+ 
+     if (subpicture)
+         subpicture_Delete(subpicture);

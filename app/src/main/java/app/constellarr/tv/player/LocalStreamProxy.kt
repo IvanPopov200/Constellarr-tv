@@ -105,6 +105,7 @@ internal class LocalStreamProxy(
         socket.use { sock ->
             try {
                 sock.soTimeout = 30_000
+                sock.tcpNoDelay = true
             } catch (_: Throwable) {
             }
             val input = BufferedInputStream(sock.getInputStream())
@@ -206,7 +207,7 @@ internal class LocalStreamProxy(
                         return
                     }
                     val bodyStream = response.body.byteStream()
-                    val buffer = ByteArray(32 * 1024)
+                    val buffer = ByteArray(128 * 1024)
                     while (!closed.get()) {
                         val count = bodyStream.read(buffer)
                         if (count <= 0) break

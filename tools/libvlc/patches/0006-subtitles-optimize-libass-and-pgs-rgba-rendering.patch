@@ -1,0 +1,555 @@
+subtitles: optimize libass RGBA blending/caching and PGS palette decoding
+
+Three decoder-side improvements for ASS/SSA and PGS subtitles on low-power TVs:
+
+1. libass RegionDraw ran per-pixel straight-alpha blending with runtime integer
+   divisions even on alpha == 0 pixels. Replace with alpha-skip, opaque/empty
+   fast paths, and a bit-exact 24-bit reciprocal table, plus stamp a monotonic
+   render generation on region pictures so downstream displays can detect
+   in-place animations (\fad, karaoke, color transforms).
+
+2. Static ASS events previously called ass_render_frame() on every video frame
+   (~1.5-2.3 ms/frame) and rasterized new cues synchronously on the vout thread
+   (~25-50 ms). Detect static active event sets (no Effect and no \t/\move/
+   \fad/\k tags), fast-skip redundant ass_render_frame() calls while the active
+   static set is unchanged, and pre-render upcoming static cues in DecodeBlock
+   with a non-blocking trylock on steady static frames.
+
+3. avcodec/subtitle.c ConvertRegionRGBA decoded palette colors per pixel.
+   Pre-swizzle a 256-entry RGBA lookup table once per rectangle.
+
+diff --git a/modules/codec/avcodec/subtitle.c b/modules/codec/avcodec/subtitle.c
+index 07f4b68790..983a376475 100644
+--- a/modules/codec/avcodec/subtitle.c
++++ b/modules/codec/avcodec/subtitle.c
+@@ -265,20 +265,35 @@ static subpicture_region_t *ConvertRegionRGBA(AVSubtitleRect *ffregion)
+     region->i_align = SUBPICTURE_ALIGN_TOP | SUBPICTURE_ALIGN_LEFT;
+ 
+     const plane_t *p = &region->p_picture->p[0];
+-    for (int y = 0; y < ffregion->h; y++) {
+-        for (int x = 0; x < ffregion->w; x++) {
+-            /* I don't think don't have paletized RGB_A_ */
+-            const uint8_t index = ffregion->data[0][y * ffregion->w+x];
+-            assert(index < ffregion->nb_colors);
+-
+-            uint32_t color;
+-            memcpy(&color, &ffregion->data[1][4*index], 4);
+-
+-            uint8_t *p_rgba = &p->p_pixels[y * p->i_pitch + x * p->i_pixel_pitch];
+-            p_rgba[0] = (color >> 16) & 0xff;
+-            p_rgba[1] = (color >>  8) & 0xff;
+-            p_rgba[2] = (color >>  0) & 0xff;
+-            p_rgba[3] = (color >> 24) & 0xff;
++    uint32_t lut[256];
++    memset(lut, 0, sizeof(lut));
++    const int nb_colors = __MIN(ffregion->nb_colors, 256);
++    for (int i = 0; i < nb_colors; i++) {
++        uint32_t color;
++        memcpy(&color, &ffregion->data[1][4 * i], 4);
++        uint8_t rgba[4] = {
++            (uint8_t)((color >> 16) & 0xff),
++            (uint8_t)((color >>  8) & 0xff),
++            (uint8_t)((color >>  0) & 0xff),
++            (uint8_t)((color >> 24) & 0xff),
++        };
++        memcpy(&lut[i], rgba, 4);
++    }
++
++    if (p->i_pixel_pitch == 4) {
++        for (int y = 0; y < ffregion->h; y++) {
++            const uint8_t *src = &ffregion->data[0][y * ffregion->w];
++            uint32_t *dst = (uint32_t *)&p->p_pixels[y * p->i_pitch];
++            for (int x = 0; x < ffregion->w; x++)
++                dst[x] = lut[src[x]];
++        }
++    } else {
++        for (int y = 0; y < ffregion->h; y++) {
++            const uint8_t *src = &ffregion->data[0][y * ffregion->w];
++            for (int x = 0; x < ffregion->w; x++) {
++                uint8_t *p_rgba = &p->p_pixels[y * p->i_pitch + x * p->i_pixel_pitch];
++                memcpy(p_rgba, &lut[src[x]], 4);
++            }
+         }
+     }
+ 
+diff --git a/modules/codec/libass.c b/modules/codec/libass.c
+index fccbc29a12..1421356f22 100644
+--- a/modules/codec/libass.c
++++ b/modules/codec/libass.c
+@@ -91,6 +91,11 @@ struct decoder_sys_t
+ 
+     /* */
+     ASS_Track      *p_track;
++    int64_t         i_render_gen;
++    bool            b_fmt_configured;
++    video_format_t  last_fmt_src;
++    video_format_t  last_fmt_dst;
++    bool            b_last_frame_static;
+ };
+ static void DecSysRelease( decoder_sys_t *p_sys );
+ static void DecSysHold( decoder_sys_t *p_sys );
+@@ -114,6 +119,12 @@ struct subpicture_updater_sys_t
+     vlc_tick_t    i_pts;
+ 
+     ASS_Image     *p_img;
++    bool           b_static_cached;
++    bool           b_validated_once;
++    unsigned       i_val_dst_w;
++    unsigned       i_val_dst_h;
++    uint64_t       i_cached_active_hash;
++    int            i_cached_active_count;
+ };
+ 
+ typedef struct
+@@ -329,6 +340,108 @@ static void DecSysRelease( decoder_sys_t *p_sys )
+     free( p_sys );
+ }
+ 
++static bool AssEventIsStatic( const ASS_Event *ev )
++{
++    if( ev->Effect && ev->Effect[0] != '\0' )
++        return false;
++    const char *s = ev->Text;
++    if( !s )
++        return true;
++    bool in_tag = false;
++    while( *s )
++    {
++        if( *s == '{' )
++            in_tag = true;
++        else if( *s == '}' )
++            in_tag = false;
++        else if( in_tag && *s == '\\' )
++        {
++            const char *t = s + 1;
++            if( (*t == 't' && (t[1] == '(' || t[1] == '\\' || t[1] == '}')) ||
++                strncmp( t, "move", 4 ) == 0 ||
++                strncmp( t, "fad", 3 ) == 0 ||
++                *t == 'k' || *t == 'K' )
++                return false;
++        }
++        s++;
++    }
++    return true;
++}
++
++static void AssAnalyzeActiveEvents( const ASS_Track *p_track, long long ts_ms,
++                                    uint64_t *pi_hash, bool *pb_all_static,
++                                    int *pi_count )
++{
++    uint64_t h = 0xCBF29CE484222325ULL;
++    bool all_static = true;
++    int count = 0;
++    if( p_track )
++    {
++        for( int i = 0; i < p_track->n_events; i++ )
++        {
++            const ASS_Event *ev = &p_track->events[i];
++            if( ev->Start <= ts_ms && ts_ms < ev->Start + ev->Duration )
++            {
++                count++;
++                h ^= ((uint64_t)(unsigned)i + 1u) * 0x9E3779B97F4A7C15ULL;
++                h ^= (uint64_t)(uintptr_t)ev->Text * 0xBF58476D1CE4E5B9ULL;
++                h ^= ((uint64_t)ev->Start << 20) ^ (uint64_t)ev->Duration;
++                if( all_static && !AssEventIsStatic( ev ) )
++                    all_static = false;
++            }
++        }
++    }
++    *pi_hash = h;
++    *pb_all_static = all_static;
++    *pi_count = count;
++}
++
++static void RenderAssImagesToSubpic( decoder_sys_t *p_sys,
++                                     subpicture_t *p_subpic,
++                                     ASS_Image *p_img )
++{
++    video_format_t fmt = p_sys->fmt;
++
++    p_subpic->i_original_picture_height = fmt.i_visible_height;
++    p_subpic->i_original_picture_width = fmt.i_visible_width;
++
++    const int i_max_region = 4;
++    rectangle_t region[i_max_region];
++    const int i_region = BuildRegions( region, i_max_region, p_img, fmt.i_width, fmt.i_height );
++    if( i_region <= 0 )
++        return;
++
++    subpicture_region_t **pp_region_last = &p_subpic->p_region;
++    const int64_t i_gen = ++p_sys->i_render_gen;
++
++    video_format_t fmt_region = fmt;
++    fmt_region.transfer = TRANSFER_FUNC_SRGB;
++    fmt_region.primaries = COLOR_PRIMARIES_SRGB;
++    fmt_region.space = COLOR_SPACE_SRGB;
++    fmt_region.b_color_range_full = true;
++    for( int i = 0; i < i_region; i++ )
++    {
++        fmt_region.i_width =
++        fmt_region.i_visible_width  = region[i].x1 - region[i].x0;
++        fmt_region.i_height =
++        fmt_region.i_visible_height = region[i].y1 - region[i].y0;
++
++        subpicture_region_t *r = subpicture_region_New( &fmt_region );
++        if( !r )
++            break;
++        if( r->p_picture )
++            r->p_picture->date = i_gen;
++        r->i_x = region[i].x0;
++        r->i_y = region[i].y0;
++        r->i_align = SUBPICTURE_ALIGN_TOP | SUBPICTURE_ALIGN_LEFT;
++
++        RegionDraw( r, p_img );
++
++        *pp_region_last = r;
++        pp_region_last = &r->p_next;
++    }
++}
++
+ /*****************************************************************************
+  * Flush:
+  *****************************************************************************/
+@@ -337,6 +450,9 @@ static void Flush( decoder_t *p_dec )
+     decoder_sys_t *p_sys = p_dec->p_sys;
+ 
+     p_sys->i_max_stop = VLC_TICK_INVALID;
++    vlc_mutex_lock( &p_sys->lock );
++    p_sys->b_last_frame_static = false;
++    vlc_mutex_unlock( &p_sys->lock );
+ }
+ 
+ /****************************************************************************
+@@ -387,6 +503,12 @@ static int DecodeBlock( decoder_t *p_dec, block_t *p_block )
+     }
+ 
+     p_spu_sys->p_img = NULL;
++    p_spu_sys->b_static_cached = false;
++    p_spu_sys->b_validated_once = false;
++    p_spu_sys->i_val_dst_w = 0;
++    p_spu_sys->i_val_dst_h = 0;
++    p_spu_sys->i_cached_active_hash = 0;
++    p_spu_sys->i_cached_active_count = 0;
+     p_spu_sys->p_dec_sys = p_sys;
+     p_spu_sys->i_subs_len = p_block->i_buffer;
+     p_spu_sys->p_subs_data = malloc( p_block->i_buffer );
+@@ -412,6 +534,28 @@ static int DecodeBlock( decoder_t *p_dec, block_t *p_block )
+     {
+         ass_process_chunk( p_sys->p_track, p_spu_sys->p_subs_data, p_spu_sys->i_subs_len,
+                            p_block->i_pts / 1000, p_block->i_length / 1000 );
++
++        /* Pre-render static ASS cues on the SPU decoder thread while ahead of i_start,
++         * when the currently displayed frame is also static so p_renderer is idle. */
++        if( p_sys->b_fmt_configured && p_sys->b_last_frame_static )
++        {
++            const long long ts_ms = p_block->i_pts / 1000;
++            uint64_t active_hash = 0;
++            bool all_static = false;
++            int active_count = 0;
++            AssAnalyzeActiveEvents( p_sys->p_track, ts_ms,
++                                    &active_hash, &all_static, &active_count );
++            if( all_static && active_count > 0 )
++            {
++                int i_changed = 0;
++                ASS_Image *p_img = ass_render_frame( p_sys->p_renderer, p_sys->p_track,
++                                                     ts_ms, &i_changed );
++                RenderAssImagesToSubpic( p_sys, p_spu, p_img );
++                p_spu_sys->b_static_cached = true;
++                p_spu_sys->i_cached_active_hash = active_hash;
++                p_spu_sys->i_cached_active_count = active_count;
++            }
++        }
+     }
+     vlc_mutex_unlock( &p_sys->lock );
+ 
+@@ -431,16 +575,35 @@ static int SubpictureValidate( subpicture_t *p_subpic,
+                                bool b_fmt_dst, const video_format_t *p_fmt_dst,
+                                vlc_tick_t i_ts )
+ {
+-    decoder_sys_t *p_sys = p_subpic->updater.p_sys->p_dec_sys;
++    subpicture_updater_sys_t *p_spu_sys = p_subpic->updater.p_sys;
++    decoder_sys_t *p_sys = p_spu_sys->p_dec_sys;
++    VLC_UNUSED( b_fmt_src ); VLC_UNUSED( b_fmt_dst );
++
++    /* If DecodeBlock on the SPU decoder thread is currently pre-rendering a future
++     * cue while this subpicture is already rendered and static, don't stall vout. */
++    if( p_spu_sys->b_static_cached && p_spu_sys->b_validated_once &&
++        p_subpic->p_region != NULL &&
++        p_fmt_dst->i_visible_width == p_spu_sys->i_val_dst_w &&
++        p_fmt_dst->i_visible_height == p_spu_sys->i_val_dst_h )
++    {
++        if( vlc_mutex_trylock( &p_sys->lock ) != 0 )
++            return VLC_SUCCESS;
++    }
++    else
++    {
++        vlc_mutex_lock( &p_sys->lock );
++    }
+ 
+-    vlc_mutex_lock( &p_sys->lock );
++    const bool b_fmt_changed = !p_sys->b_fmt_configured ||
++        !video_format_IsSimilar( p_fmt_src, &p_sys->last_fmt_src ) ||
++        !video_format_IsSimilar( p_fmt_dst, &p_sys->last_fmt_dst );
+ 
+     video_format_t fmt = *p_fmt_dst;
+     fmt.i_chroma         = VLC_CODEC_RGBA;
+     fmt.i_bits_per_pixel = 0;
+     fmt.i_x_offset       = 0;
+     fmt.i_y_offset       = 0;
+-    if( b_fmt_src || b_fmt_dst )
++    if( b_fmt_changed )
+     {
+         ass_set_frame_size( p_sys->p_renderer, fmt.i_visible_width, fmt.i_visible_height );
+ #if LIBASS_VERSION > 0x01010000
+@@ -450,21 +613,65 @@ static int SubpictureValidate( subpicture_t *p_subpic,
+         const double dst_ratio = (double)p_fmt_dst->i_visible_width / p_fmt_dst->i_visible_height;
+         ass_set_aspect_ratio( p_sys->p_renderer, dst_ratio / src_ratio, 1 );
+         p_sys->fmt = fmt;
++        p_sys->last_fmt_src = *p_fmt_src;
++        p_sys->last_fmt_dst = *p_fmt_dst;
++        p_sys->b_fmt_configured = true;
++    }
++
++    const vlc_tick_t i_stream_date = p_spu_sys->i_pts + (i_ts - p_subpic->i_start);
++    const long long ts_ms = i_stream_date / 1000;
++    uint64_t active_hash = 0;
++    bool all_static = false;
++    int active_count = 0;
++    AssAnalyzeActiveEvents( p_sys->p_track, ts_ms,
++                            &active_hash, &all_static, &active_count );
++
++    if( !b_fmt_changed )
++    {
++        if( active_count == 0 && p_subpic->p_region == NULL )
++        {
++            p_sys->b_last_frame_static = true;
++            vlc_mutex_unlock( &p_sys->lock );
++            return VLC_SUCCESS;
++        }
++        if( all_static && p_spu_sys->b_static_cached &&
++            active_hash == p_spu_sys->i_cached_active_hash &&
++            active_count == p_spu_sys->i_cached_active_count &&
++            (active_count > 0) == (p_subpic->p_region != NULL) )
++        {
++            p_sys->b_last_frame_static = true;
++            p_spu_sys->b_validated_once = true;
++            p_spu_sys->i_val_dst_w = p_fmt_dst->i_visible_width;
++            p_spu_sys->i_val_dst_h = p_fmt_dst->i_visible_height;
++            vlc_mutex_unlock( &p_sys->lock );
++            return VLC_SUCCESS;
++        }
+     }
+ 
+-    /* */
+-    const vlc_tick_t i_stream_date = p_subpic->updater.p_sys->i_pts + (i_ts - p_subpic->i_start);
+     int i_changed;
+     ASS_Image *p_img = ass_render_frame( p_sys->p_renderer, p_sys->p_track,
+-                                         i_stream_date/1000, &i_changed );
++                                         ts_ms, &i_changed );
++    p_sys->b_last_frame_static = all_static;
+ 
+-    if( !i_changed && !b_fmt_src && !b_fmt_dst &&
++    if( !i_changed && !b_fmt_changed &&
+         (p_img != NULL) == (p_subpic->p_region != NULL) )
+     {
++        p_spu_sys->b_static_cached = all_static;
++        p_spu_sys->b_validated_once = true;
++        p_spu_sys->i_val_dst_w = p_fmt_dst->i_visible_width;
++        p_spu_sys->i_val_dst_h = p_fmt_dst->i_visible_height;
++        p_spu_sys->i_cached_active_hash = active_hash;
++        p_spu_sys->i_cached_active_count = active_count;
+         vlc_mutex_unlock( &p_sys->lock );
+         return VLC_SUCCESS;
+     }
+-    p_subpic->updater.p_sys->p_img = p_img;
++    p_spu_sys->p_img = p_img;
++    p_spu_sys->b_static_cached = all_static;
++    p_spu_sys->b_validated_once = true;
++    p_spu_sys->i_val_dst_w = p_fmt_dst->i_visible_width;
++    p_spu_sys->i_val_dst_h = p_fmt_dst->i_visible_height;
++    p_spu_sys->i_cached_active_hash = active_hash;
++    p_spu_sys->i_cached_active_count = active_count;
+ 
+     /* The lock is released by SubpictureUpdate */
+     return VLC_EGENERIC;
+@@ -478,65 +685,10 @@ static void SubpictureUpdate( subpicture_t *p_subpic,
+     VLC_UNUSED( p_fmt_src ); VLC_UNUSED( p_fmt_dst ); VLC_UNUSED( i_ts );
+ 
+     decoder_sys_t *p_sys = p_subpic->updater.p_sys->p_dec_sys;
+-
+-    video_format_t fmt = p_sys->fmt;
+     ASS_Image *p_img = p_subpic->updater.p_sys->p_img;
+ 
+-    /* */
+-    p_subpic->i_original_picture_height = fmt.i_visible_height;
+-    p_subpic->i_original_picture_width = fmt.i_visible_width;
+-
+-    /* XXX to improve efficiency we merge regions that are close minimizing
+-     * the lost surface.
+-     * libass tends to create a lot of small regions and thus spu engine
+-     * reinstanciate a lot the scaler, and as we do not support subpel blending
+-     * it looks ugly (text unaligned).
+-     */
+-    const int i_max_region = 4;
+-    rectangle_t region[i_max_region];
+-    const int i_region = BuildRegions( region, i_max_region, p_img, fmt.i_width, fmt.i_height );
+-
+-    if( i_region <= 0 )
+-    {
+-        vlc_mutex_unlock( &p_sys->lock );
+-        return;
+-    }
+-
+-    /* Allocate the regions and draw them */
+-    subpicture_region_t **pp_region_last = &p_subpic->p_region;
+-
+-    video_format_t fmt_region;
+-    fmt_region = fmt;
+-    fmt_region.transfer = TRANSFER_FUNC_SRGB;
+-    fmt_region.primaries = COLOR_PRIMARIES_SRGB;
+-    fmt_region.space = COLOR_SPACE_SRGB;
+-    fmt_region.b_color_range_full = true;
+-    for( int i = 0; i < i_region; i++ )
+-    {
+-        subpicture_region_t *r;
+-
+-        /* */
+-        fmt_region.i_width =
+-        fmt_region.i_visible_width  = region[i].x1 - region[i].x0;
+-        fmt_region.i_height =
+-        fmt_region.i_visible_height = region[i].y1 - region[i].y0;
+-
+-        r = subpicture_region_New( &fmt_region );
+-        if( !r )
+-            break;
+-        r->i_x = region[i].x0;
+-        r->i_y = region[i].y0;
+-        r->i_align = SUBPICTURE_ALIGN_TOP | SUBPICTURE_ALIGN_LEFT;
+-
+-        /* */
+-        RegionDraw( r, p_img );
+-
+-        /* */
+-        *pp_region_last = r;
+-        pp_region_last = &r->p_next;
+-    }
++    RenderAssImagesToSubpic( p_sys, p_subpic, p_img );
+     vlc_mutex_unlock( &p_sys->lock );
+-
+ }
+ static void SubpictureDestroy( subpicture_t *p_subpic )
+ {
+@@ -701,6 +853,27 @@ static int BuildRegions( rectangle_t *p_region, int i_max_region, ASS_Image *p_i
+     return i_region;
+ }
+ 
++static inline unsigned AssDiv255Round( unsigned v )
++{
++    unsigned t = v + 128u;
++    return (t + (t >> 8)) >> 8;
++}
++
++#define ASS_INV24_1(a)  ((uint32_t)(((1u << 24) + (a) - 1u) / (a)))
++#define ASS_INV24_4(a)  ASS_INV24_1(a), ASS_INV24_1((a)+1), ASS_INV24_1((a)+2), ASS_INV24_1((a)+3)
++#define ASS_INV24_16(a) ASS_INV24_4(a), ASS_INV24_4((a)+4), ASS_INV24_4((a)+8), ASS_INV24_4((a)+12)
++static const uint32_t kAssInvAlpha24[256] = {
++    0, ASS_INV24_1(1), ASS_INV24_1(2), ASS_INV24_1(3),
++    ASS_INV24_4(4), ASS_INV24_4(8), ASS_INV24_4(12),
++    ASS_INV24_16(16), ASS_INV24_16(32), ASS_INV24_16(48), ASS_INV24_16(64),
++    ASS_INV24_16(80), ASS_INV24_16(96), ASS_INV24_16(112), ASS_INV24_16(128),
++    ASS_INV24_16(144), ASS_INV24_16(160), ASS_INV24_16(176), ASS_INV24_16(192),
++    ASS_INV24_16(208), ASS_INV24_16(224), ASS_INV24_16(240)
++};
++#undef ASS_INV24_16
++#undef ASS_INV24_4
++#undef ASS_INV24_1
++
+ static void RegionDraw( subpicture_region_t *p_region, ASS_Image *p_img )
+ {
+     const plane_t *p = &p_region->p_picture->p[0];
+@@ -709,49 +882,60 @@ static void RegionDraw( subpicture_region_t *p_region, ASS_Image *p_img )
+     const int i_width  = p_region->fmt.i_width;
+     const int i_height = p_region->fmt.i_height;
+ 
+-    memset( p->p_pixels, 0x00, p->i_pitch * p->i_lines );
++    memset( p->p_pixels, 0x00, (size_t)p->i_pitch * p->i_lines );
+     for( ; p_img != NULL; p_img = p_img->next )
+     {
+         if( p_img->dst_x < i_x || p_img->dst_x + p_img->w > i_x + i_width ||
+             p_img->dst_y < i_y || p_img->dst_y + p_img->h > i_y + i_height )
+             continue;
+ 
+-        const unsigned r = (p_img->color >> 24)&0xff;
+-        const unsigned g = (p_img->color >> 16)&0xff;
+-        const unsigned b = (p_img->color >>  8)&0xff;
+-        const unsigned a = (p_img->color      )&0xff;
+-        int x, y;
++        const unsigned r = (p_img->color >> 24) & 0xff;
++        const unsigned g = (p_img->color >> 16) & 0xff;
++        const unsigned b = (p_img->color >>  8) & 0xff;
++        const unsigned inv_a = 255u - (p_img->color & 0xff);
++        if( inv_a == 0 || p_img->w <= 0 || p_img->h <= 0 )
++            continue;
++
++        const bool b_full_alpha = (inv_a == 255u);
++        const uint8_t *src_row = p_img->bitmap;
++        uint8_t *dst_row = p->p_pixels + (p_img->dst_y - i_y) * p->i_pitch
++                         + 4 * (p_img->dst_x - i_x);
+ 
+-        for( y = 0; y < p_img->h; y++ )
++        for( int y = 0; y < p_img->h; y++ )
+         {
+-            for( x = 0; x < p_img->w; x++ )
++            uint8_t *p_rgba = dst_row;
++            for( int x = 0; x < p_img->w; x++, p_rgba += 4 )
+             {
+-                const unsigned alpha = p_img->bitmap[y*p_img->stride+x];
+-                const unsigned an = (255 - a) * alpha / 255;
++                const unsigned alpha = src_row[x];
++                if( alpha == 0 )
++                    continue;
+ 
+-                uint8_t *p_rgba = &p->p_pixels[(y+p_img->dst_y-i_y) * p->i_pitch + 4 * (x+p_img->dst_x-i_x)];
+-                const unsigned ao = p_rgba[3];
++                const unsigned an = b_full_alpha ? alpha : AssDiv255Round( inv_a * alpha );
++                if( an == 0 )
++                    continue;
+ 
++                const unsigned ao = p_rgba[3];
+                 /* Native endianness, but RGBA ordering */
+-                if( ao == 0 )
++                if( ao == 0 || an == 255u )
+                 {
+-                    /* Optimized but the else{} will produce the same result */
+-                    p_rgba[0] = r;
+-                    p_rgba[1] = g;
+-                    p_rgba[2] = b;
+-                    p_rgba[3] = an;
++                    p_rgba[0] = (uint8_t)r;
++                    p_rgba[1] = (uint8_t)g;
++                    p_rgba[2] = (uint8_t)b;
++                    p_rgba[3] = (uint8_t)an;
+                 }
+                 else
+                 {
+-                    p_rgba[3] = 255 - ( 255 - p_rgba[3] ) * ( 255 - an ) / 255;
+-                    if( p_rgba[3] != 0 )
+-                    {
+-                        p_rgba[0] = ( p_rgba[0] * ao * (255-an) / 255 + r * an ) / p_rgba[3];
+-                        p_rgba[1] = ( p_rgba[1] * ao * (255-an) / 255 + g * an ) / p_rgba[3];
+-                        p_rgba[2] = ( p_rgba[2] * ao * (255-an) / 255 + b * an ) / p_rgba[3];
+-                    }
++                    const unsigned ao_scaled = AssDiv255Round( ao * (255u - an) );
++                    const unsigned out_a = an + ao_scaled;
++                    const uint32_t inv_out_a = kAssInvAlpha24[out_a];
++                    p_rgba[0] = (uint8_t)(((p_rgba[0] * ao_scaled + r * an) * inv_out_a) >> 24);
++                    p_rgba[1] = (uint8_t)(((p_rgba[1] * ao_scaled + g * an) * inv_out_a) >> 24);
++                    p_rgba[2] = (uint8_t)(((p_rgba[2] * ao_scaled + b * an) * inv_out_a) >> 24);
++                    p_rgba[3] = (uint8_t)out_a;
+                 }
+             }
++            src_row += p_img->stride;
++            dst_row += p->i_pitch;
+         }
+     }
+ 

@@ -52,8 +52,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -443,7 +445,9 @@ private fun ActivePlaybackView(
 
     var engineHandle by remember { mutableStateOf<PlaybackEngineHandle?>(null) }
     var paused by remember { mutableStateOf(false) }
-    var position by remember { mutableStateOf(startPosition) }
+    // Kept in a state holder so 250ms progress ticks don't recompose ActivePlaybackView when the HUD is hidden.
+    val positionState = remember { mutableDoubleStateOf(startPosition) }
+    var seekRevision by remember { mutableIntStateOf(0) }
     var duration by remember { mutableStateOf(plan.durationSeconds) }
     var tracks by remember { mutableStateOf(PlayerTracks()) }
     var started by remember { mutableStateOf(false) }
@@ -469,9 +473,10 @@ private fun ActivePlaybackView(
     }
 
     fun seekBy(deltaSeconds: Double) {
-        val next = clampSeekTarget(position + deltaSeconds, duration)
+        val next = clampSeekTarget(positionState.doubleValue + deltaSeconds, duration)
         engineHandle?.seek(next)
-        position = next
+        positionState.doubleValue = next
+        seekRevision++
         waiting = true
         reporter.onSeeked()
         wakeOverlay()
@@ -480,7 +485,8 @@ private fun ActivePlaybackView(
     fun seekTo(targetSeconds: Double) {
         val next = clampSeekTarget(targetSeconds, duration)
         engineHandle?.seek(next)
-        position = next
+        positionState.doubleValue = next
+        seekRevision++
         waiting = true
         reporter.onSeeked()
         wakeOverlay()
@@ -554,7 +560,8 @@ private fun ActivePlaybackView(
         started = started,
         failed = failed,
         waiting = waiting,
-        position = position,
+        seekRevision = seekRevision,
+        positionProvider = { positionState.doubleValue },
         onPlay = { setPausedState(false) },
         onPause = { setPausedState(true) },
         onFastForward = { seekBy(SEEK_STEP_SECONDS) },
@@ -591,7 +598,11 @@ private fun ActivePlaybackView(
     val externalSubtitles = remember(plan.externalSubtitles) {
         plan.externalSubtitles.map { PlayerExternalSubtitle(uri = it.uri, label = it.label) }
     }
-    val showUpNext = upNext != null && !failed && openDrawer == null && shouldShowUpNext(position, duration)
+    val showUpNext by remember(upNext, failed, openDrawer, duration) {
+        derivedStateOf {
+            upNext != null && !failed && openDrawer == null && shouldShowUpNext(positionState.doubleValue, duration)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -689,7 +700,7 @@ private fun ActivePlaybackView(
                 },
                 onProgress = { seconds ->
                     reporter.onTick(seconds)
-                    position = seconds
+                    positionState.doubleValue = seconds
                     waiting = false
                 },
                 onTracks = { nextTracks ->
@@ -737,7 +748,7 @@ private fun ActivePlaybackView(
                 title = plan.title,
                 subtitle = plan.subtitle,
                 paused = paused,
-                position = position,
+                positionProvider = { positionState.doubleValue },
                 duration = duration,
                 tracks = tracks,
                 qualityBitrate = qualityBitrate,
@@ -844,7 +855,7 @@ private fun PlayerControlsOverlay(
     title: String,
     subtitle: String?,
     paused: Boolean,
-    position: Double,
+    positionProvider: () -> Double,
     duration: Double,
     tracks: PlayerTracks,
     qualityBitrate: Long?,
@@ -958,7 +969,7 @@ private fun PlayerControlsOverlay(
 
         // Bottom seek bar and tabular clock.
         PlayerSeekBar(
-            position = position,
+            positionProvider = positionProvider,
             duration = duration,
             onFocusChanged = onSeekBarFocusChanged,
             onClick = onTogglePlayPause,
@@ -971,12 +982,13 @@ private fun PlayerControlsOverlay(
 
 @Composable
 private fun PlayerSeekBar(
-    position: Double,
+    positionProvider: () -> Double,
     duration: Double,
     onFocusChanged: (Boolean) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val position = positionProvider()
     var focused by remember { mutableStateOf(false) }
     val fraction = if (duration.isFinite() && duration > 0.0 && position.isFinite()) {
         (position / duration).coerceIn(0.0, 1.0).toFloat()
@@ -1666,7 +1678,8 @@ private fun PlayerMediaSessionEffect(
     started: Boolean,
     failed: Boolean,
     waiting: Boolean,
-    position: Double,
+    seekRevision: Int,
+    positionProvider: () -> Double,
     onPlay: () -> Unit,
     onPause: () -> Unit,
     onFastForward: () -> Unit,
@@ -1716,7 +1729,8 @@ private fun PlayerMediaSessionEffect(
         }
     }
 
-    LaunchedEffect(mediaSession, paused, started, failed, waiting, position) {
+    // Push playback state only on transitions or seeks; Android extrapolates position from speed during steady playback.
+    LaunchedEffect(mediaSession, paused, started, failed, waiting, seekRevision) {
         val stateCode = when {
             failed -> PlaybackStateCompat.STATE_ERROR
             waiting && !paused -> PlaybackStateCompat.STATE_BUFFERING
@@ -1734,7 +1748,7 @@ private fun PlayerMediaSessionEffect(
                     PlaybackStateCompat.ACTION_SEEK_TO or
                     PlaybackStateCompat.ACTION_STOP,
             )
-            .setState(stateCode, max(0L, (position * 1000.0).roundToLong()), if (paused) 0f else 1f)
+            .setState(stateCode, max(0L, (positionProvider() * 1000.0).roundToLong()), if (paused) 0f else 1f)
             .build()
         mediaSession.setPlaybackState(state)
     }

@@ -1,0 +1,100 @@
+subtitles: use visible size in substext and cap Android SPU canvas to 1080p
+
+Two separate sizing issues caused libVLC's subtitle pipeline to invoke costly
+CPU scaling on almost every subtitle cue on Android TV:
+
+1. modules/codec/substext.h set subpic->i_original_picture_width/height from
+   the coded fmt_dst->i_width/i_height instead of i_visible_width/height. For
+   1080p H.264 video (coded 1920x1088, visible 1920x1080), vout_subpictures
+   saw a 1080/1088 scale mismatch and invoked swscale bicubic scaling on every
+   SRT cue (~165 ms per cue on Cortex-A53).
+
+2. src/video_output/video_output.c sized direct-rendered Android subtitle
+   canvases to max(display, video), rendering subtitles at 3840x2160 for 4K
+   video even on 1080p Android TV UI surfaces. That quadrupled software raster
+   and surface-upload work and forced 2x CPU upscaling of 1080p Blu-ray PGS
+   bitmaps (~290-510 ms per cue).
+
+Fix substext.h to use visible dimensions, and cap Android direct-rendered
+fmt_spu to the display placement size bounded at 1920x1080 (preserving aspect
+ratio), letting Hardware Composer scale 1080p subtitles to 4K panels for free.
+
+diff --git a/modules/codec/substext.h b/modules/codec/substext.h
+index 3835a09c0e..3b02e3ff10 100644
+--- a/modules/codec/substext.h
++++ b/modules/codec/substext.h
+@@ -149,8 +149,8 @@ static void SubpictureTextUpdate(subpicture_t *subpic,
+     }
+     else
+     {
+-        subpic->i_original_picture_width  = fmt_dst->i_width * fmt_dst->i_sar_num / fmt_dst->i_sar_den;
+-        subpic->i_original_picture_height = fmt_dst->i_height;
++        subpic->i_original_picture_width  = fmt_dst->i_visible_width * fmt_dst->i_sar_num / fmt_dst->i_sar_den;
++        subpic->i_original_picture_height = fmt_dst->i_visible_height;
+         fmt.i_sar_num = 1;
+         fmt.i_sar_den = 1;
+     }
+diff --git a/src/video_output/video_output.c b/src/video_output/video_output.c
+index cd06e8023f..b1e599113f 100644
+--- a/src/video_output/video_output.c
++++ b/src/video_output/video_output.c
+@@ -1019,6 +1019,51 @@ static int ThreadDisplayRenderPicture(vout_thread_t *vout, bool is_forced)
+         vout_display_PlacePicture(&place, &vd->source, vd->cfg, false);
+ 
+         fmt_spu = vd->source;
++#ifdef __ANDROID__
++        if (place.width > 0 && place.height > 0) {
++            unsigned spu_w = place.width;
++            unsigned spu_h = place.height;
++            /* Cap subtitle render canvas to 1080p: Android TV UI surfaces are 1080p
++             * and HWC scales 1080p subtitles to 4K panels for free, avoiding 4x pixel
++             * cost and unnecessary CPU upscaling of 1080p Blu-ray PGS bitmaps. */
++            if (spu_w > 1920 || spu_h > 1080) {
++                if ((uint64_t)spu_w * 1080 > (uint64_t)1920 * spu_h) {
++                    spu_h = (unsigned)((uint64_t)spu_h * 1920 / spu_w);
++                    spu_w = 1920;
++                } else {
++                    spu_w = (unsigned)((uint64_t)spu_w * 1080 / spu_h);
++                    spu_h = 1080;
++                }
++            }
++            if (spu_w == 0) spu_w = 1;
++            if (spu_h == 0) spu_h = 1;
++            fmt_spu.orientation      = ORIENT_NORMAL;
++            fmt_spu.i_sar_num        = vd->cfg->display.sar.num;
++            fmt_spu.i_sar_den        = vd->cfg->display.sar.den;
++            fmt_spu.i_width          =
++            fmt_spu.i_visible_width  = spu_w;
++            fmt_spu.i_height         =
++            fmt_spu.i_visible_height = spu_h;
++            fmt_spu.i_x_offset       = 0;
++            fmt_spu.i_y_offset       = 0;
++        } else if (fmt_spu.i_visible_width > 1920 || fmt_spu.i_visible_height > 1080) {
++            unsigned spu_w = fmt_spu.i_visible_width ? fmt_spu.i_visible_width : fmt_spu.i_width;
++            unsigned spu_h = fmt_spu.i_visible_height ? fmt_spu.i_visible_height : fmt_spu.i_height;
++            if ((uint64_t)spu_w * 1080 > (uint64_t)1920 * spu_h) {
++                spu_h = (unsigned)((uint64_t)spu_h * 1920 / spu_w);
++                spu_w = 1920;
++            } else {
++                spu_w = (unsigned)((uint64_t)spu_w * 1080 / spu_h);
++                spu_h = 1080;
++            }
++            fmt_spu.i_width          =
++            fmt_spu.i_visible_width  = spu_w;
++            fmt_spu.i_height         =
++            fmt_spu.i_visible_height = spu_h;
++            fmt_spu.i_x_offset       = 0;
++            fmt_spu.i_y_offset       = 0;
++        }
++#else
+         if (fmt_spu.i_width * fmt_spu.i_height < place.width * place.height) {
+             fmt_spu.i_sar_num = vd->cfg->display.sar.num;
+             fmt_spu.i_sar_den = vd->cfg->display.sar.den;
+@@ -1027,6 +1072,7 @@ static int ThreadDisplayRenderPicture(vout_thread_t *vout, bool is_forced)
+             fmt_spu.i_height         =
+             fmt_spu.i_visible_height = place.height;
+         }
++#endif
+         subpicture_chromas = vd->info.subpicture_chromas;
+     } else {
+         if (do_early_spu) {
