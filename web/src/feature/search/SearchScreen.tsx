@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent } fr
 import {
   ApiError,
   DiscoveryApi,
+  libraryShortcut,
   isAbortError,
   type Movie,
   MoviesApi,
@@ -274,7 +275,7 @@ export function SearchScreen(props: {
 
   useEffect(() => {
     setResolveError(null);
-    if (!canDiscover || settledQuery.length === 0) {
+    if (!FLAVOR.features.explore || !canDiscover || settledQuery.length === 0) {
       setMovieHits([]);
       setTvHits([]);
       setDiscoveryLoading(false);
@@ -343,7 +344,7 @@ export function SearchScreen(props: {
         controller.signal,
       );
       if (!mountedRef.current || controller.signal.aborted) return;
-      const libraryId = view.card.libraryId?.trim();
+      const libraryId = libraryShortcut(view.card, session.can(Permissions.REQUESTS_WRITE));
       if (libraryId) {
         if (mediaType === "movie") onOpenMovie(libraryId);
         else onOpenSeries(libraryId);

@@ -245,13 +245,22 @@ fun canOpenRequestInLibrary(request: MediaRequest): Boolean =
         request.delivery.phase != "removed" &&
         (request.mediaType == "movie" || request.mediaType == "tv")
 
+internal fun ExploreCard.canRequest(signedIn: SessionState.SignedIn): Boolean =
+    signedIn.hasPermission(Permissions.REQUESTS_WRITE) && libraryStatus != "available" &&
+        (requestId.isNullOrBlank() || requestSeasons.isNotEmpty() || requestStatus in listOf("rejected", "cancelled"))
+
+// Keep the request action reachable for catalogued titles that have no files yet.
+internal fun ExploreCard.libraryShortcut(signedIn: SessionState.SignedIn): String? =
+    libraryId?.takeIf { it.isNotBlank() && !canRequest(signedIn) }
+
 internal fun openExploreCard(
+    signedIn: SessionState.SignedIn,
     card: ExploreCard,
     onOpenMovie: (String) -> Unit,
     onOpenSeries: (String) -> Unit,
     onOpenExploreTitle: (String, Int) -> Unit,
 ) {
-    val libraryId = card.libraryId?.takeIf { it.isNotBlank() }
+    val libraryId = card.libraryShortcut(signedIn)
     if (libraryId != null) {
         if (card.mediaType == "movie") onOpenMovie(libraryId) else onOpenSeries(libraryId)
     } else {

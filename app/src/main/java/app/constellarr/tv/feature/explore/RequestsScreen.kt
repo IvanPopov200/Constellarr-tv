@@ -378,8 +378,11 @@ fun RequestsScreen(
             val req = confirm.request
             TvConfirmDialog(
                 title = "Approve ${req.title}${req.seasonSuffix()}?",
-                message = if (confirm.manual) "Approve with server defaults and leave release selection to you. No automatic download."
-                    else "Approve with server defaults. Constellarr will search and may start downloading.",
+                message = when {
+                    req.delivery.approval?.manual == true -> "Resume with manual release selection. No automatic download."
+                    confirm.manual -> "Approve with server defaults and leave release selection to you. No automatic download."
+                    else -> "Approve with server defaults. Constellarr will search and may start downloading."
+                },
                 confirmLabel = "Approve",
                 busy = sheetBusy,
                 error = sheetError,
@@ -402,10 +405,10 @@ fun RequestsScreen(
                             approvalNotice = if (deferred.isEmpty()) null else
                                 "Approved ${approved.title}. Waiting for season information: ${deferred.joinToString()}."
                             if (confirm.manual && deferred.isEmpty() && signedIn.hasPermission(Permissions.LIBRARY_READ) &&
-                                approved.libraryId.isNotBlank()
+                                signedIn.hasPermission(Permissions.LIBRARY_WRITE) && approved.libraryId.isNotBlank()
                             ) {
                                 if (approved.mediaType == "movie") onOpenMovie(approved.libraryId)
-                                else onOpenSeries(approved.libraryId)
+                                else if (approved.mediaType == "tv") onOpenSeries(approved.libraryId)
                             }
                             pendingConfirm = null
                             activeRequest = null

@@ -698,9 +698,9 @@ export function RequestsScreen(props: {
         setApprovalNotice(deferred.length
           ? "Approved " + updated.title + ". Waiting for season information: " + deferred.join(", ") + "." : "");
         if (pendingConfirm.kind === "approve" && pendingConfirm.manual && !deferred.length &&
-            hasPermission(signedIn, Permissions.LIBRARY_READ) && updated.libraryId) {
+            hasPermission(signedIn, Permissions.LIBRARY_READ) && hasPermission(signedIn, Permissions.LIBRARY_WRITE) && updated.libraryId) {
           if (updated.mediaType === "movie") onOpenMovie(updated.libraryId);
-          else onOpenSeries(updated.libraryId);
+          else if (updated.mediaType === "tv") onOpenSeries(updated.libraryId);
         }
         setPendingConfirm(null);
         setActiveRequestId(null);
@@ -722,7 +722,8 @@ export function RequestsScreen(props: {
     if (pendingConfirm.kind === "approve") {
       return {
         title: `Approve ${req.title} · ${mediaLabel(req)}?`,
-        message: pendingConfirm.manual ? "Approve with server defaults and leave release selection to you. No automatic download."
+        message: req.delivery.approval?.manual ? "Resume with manual release selection. No automatic download."
+          : pendingConfirm.manual ? "Approve with server defaults and leave release selection to you. No automatic download."
           : "Approve with server defaults. Constellarr will search and may start downloading.",
         confirmLabel: actionBusy ? "Approving…" : "Approve",
         destructive: false,

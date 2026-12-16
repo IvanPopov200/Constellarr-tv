@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import app.constellarr.tv.core.api.DiscoveryApi
 import app.constellarr.tv.core.api.ExploreResponse
@@ -60,6 +61,7 @@ import app.constellarr.tv.core.ui.TvPosterCard
 import app.constellarr.tv.core.ui.TvPrimaryButton
 import app.constellarr.tv.core.ui.TvSecondaryButton
 import app.constellarr.tv.core.ui.resolveArtwork
+import app.constellarr.tv.core.ui.tvDpadTextNavigation
 import kotlinx.coroutines.CancellationException
 
 @Composable
@@ -185,7 +187,8 @@ fun ExploreScreen(
                     singleLine = true, placeholder = { Text("Search Explore") },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { editing = false }),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                        .tvDpadTextNavigation(LocalFocusManager.current),
                 )
                 TvPrimaryButton("Show results", { editing = false })
             }
@@ -301,12 +304,13 @@ fun ExploreScreen(
                             rating = active.rating.takeIf { it > 0.0 },
                             status = exploreCardStatus(active),
                             primaryAction = {
-                                val inLib = !active.libraryId.isNullOrBlank()
+                                val inLib = active.libraryShortcut(signedIn) != null
                                 TvPrimaryButton(
                                     label = if (inLib) "Open in library" else "View title",
                                     icon = if (inLib) Icons.Rounded.PlayArrow else Icons.Rounded.AutoAwesome,
                                     onClick = {
                                         openExploreCard(
+                                            signedIn = signedIn,
                                             card = active,
                                             onOpenMovie = onOpenMovie,
                                             onOpenSeries = onOpenSeries,
@@ -472,6 +476,7 @@ fun ExploreScreen(
                                     onClick = {
                                         returnToPoster = key
                                         openExploreCard(
+                                            signedIn = signedIn,
                                             card = card,
                                             onOpenMovie = onOpenMovie,
                                             onOpenSeries = onOpenSeries,

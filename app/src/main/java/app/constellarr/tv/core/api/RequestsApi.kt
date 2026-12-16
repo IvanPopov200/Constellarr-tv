@@ -163,7 +163,8 @@ object RequestsApi {
             )
         }
         val payload: JsonObject = buildJsonObject {
-            if (manual) put("search", "manual")
+            // The server preserves an existing manual choice. Resending it requires library.write.
+            if (manual && described.delivery.approval?.manual != true) put("search", "manual")
         }
         return client.post(path = requestPath(described.id, "approve"), body = payload)
     }

@@ -27,6 +27,16 @@ export interface ExploreCard {
   requestStatus?: string | null;
 }
 
+export function canRequestTitle(card: ExploreCard): boolean {
+  return card.libraryStatus !== "available" &&
+    (!card.requestId || Boolean(card.requestSeasons?.length) || ["rejected", "cancelled"].includes(card.requestStatus ?? ""));
+}
+
+// Keep the request action reachable for catalogued titles that have no files yet.
+export function libraryShortcut(card: ExploreCard, canRequest: boolean) {
+  return canRequest && canRequestTitle(card) ? undefined : card.libraryId?.trim();
+}
+
 export interface ExploreRow {
   id: string;
   title: string;
@@ -159,13 +169,5 @@ export const DiscoveryApi = {
 
   tailored(client: ApiClient, signal: AbortSignal) {
     return client.get<Tailored>("/explore/tailored", {signal});
-  },
-
-  watchAvailable(client: ApiClient, signal: AbortSignal) {
-    return client.get<{configured: boolean}>("/ai/status", {signal});
-  },
-
-  async watchTonight(client: ApiClient, mood: string, maxMins?: number) {
-    return (await client.post<{picks: LibraryPick[] | null}>("/home/watch-tonight", { mood, maxMins })).picks ?? [];
   },
 };

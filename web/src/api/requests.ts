@@ -167,7 +167,9 @@ export const RequestsApi = {
         409,
       );
     }
-    return client.post<MediaRequest>(requestPath(described.id, "approve"), manual ? { search: "manual" } : {});
+    // The server preserves an existing manual choice. Resending it requires library.write.
+    const chooseManual = manual && !described.delivery.approval?.manual;
+    return client.post<MediaRequest>(requestPath(described.id, "approve"), chooseManual ? { search: "manual" } : {});
   },
 
   rejectRequest(client: ApiClient, id: string, reason: string): Promise<MediaRequest> {

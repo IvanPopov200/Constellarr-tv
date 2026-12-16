@@ -91,6 +91,16 @@ class ApiClientTest {
     }
 
     @Test
+    fun `resuming manual approval does not require permission to change library settings`() = runTest {
+        val request = MediaRequest(id = "r", status = "approving", delivery = DeliveryState(approval = ApprovalState(manual = true)))
+        server.enqueue(MockResponse().setBody("""{"request":{"id":"r","status":"approving","delivery":{"approval":{"manual":true}}}}"""))
+        server.enqueue(MockResponse().setBody("""{"id":"r","status":"approved"}"""))
+        RequestsApi.approveRequest(ApiClient(serverUrl = baseUrl()), request, manual = true)
+        assertEquals("/api/v1/requests/r", server.takeRequest().path)
+        assertEquals("{}", server.takeRequest().body.readUtf8())
+    }
+
+    @Test
     fun `manual approval and episode grab preserve selection without changing monitoring`() = runTest {
         val client = ApiClient(serverUrl = baseUrl())
         server.enqueue(MockResponse().setBody("""{"request":{"id":"r","seasons":[2]}}"""))

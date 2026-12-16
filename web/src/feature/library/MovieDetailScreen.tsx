@@ -145,14 +145,7 @@ export function MovieDetailScreen(props: {
         signedIn.user.permissions.includes(Permissions.LIBRARY_READ)),
     [session, signedIn.user],
   );
-  const canWriteLibrary = useMemo(
-    () =>
-      FLAVOR.features.downloads &&
-      signedIn.user !== null &&
-      (session.can(Permissions.LIBRARY_WRITE) ||
-        signedIn.user.permissions.includes(Permissions.LIBRARY_WRITE)),
-    [session, signedIn.user],
-  );
+  const canWriteLibrary = FLAVOR.features.downloads && session.can(Permissions.LIBRARY_WRITE);
 
   const [movie, setMovie] = useState<Movie | null>(null);
   const [livePercent, setLivePercent] = useState<number | null>(null);

@@ -126,6 +126,15 @@ describe("ApiClient security and error handling", () => {
       expect.objectContaining({ credentials: "omit", method: "POST", body: '{"search":"manual"}' }));
   });
 
+  it("resumes a saved manual approval without asking to change library settings", async () => {
+    const request = { id: "r", status: "approving", delivery: { approval: { manual: true, monitored: true } } } as MediaRequest;
+    const fetchFn = vi.fn<FetchLike>(async () => new Response(JSON.stringify({ request })));
+    const client = new ApiClient({ serverUrl: "https://tv.example.test", fetchFn });
+    await RequestsApi.approveRequest(client, request, true);
+    expect(fetchFn).toHaveBeenLastCalledWith("https://tv.example.test/api/v1/requests/r/approve",
+      expect.objectContaining({ method: "POST", body: "{}" }));
+  });
+
   it("retries a transient poster outage once and leaves missing artwork alone", async () => {
     const fetchFn = vi.fn<FetchLike>(async () => new Response(null, { status: 404 }))
       .mockResolvedValueOnce(new Response(null, { status: 502 }));

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { DiscoveryApi, type LibraryPick } from "../../api";
+import { HomeApi, type LibraryPick } from "../../api";
 import type { SessionState } from "../../session";
 import { TvButton, TvPosterCard } from "../../ui/TvPrimitives";
 
@@ -16,7 +16,7 @@ export function WatchTonight({ signedIn, onOpenMovie, onOpenSeries }: {
   const [picks, setPicks] = useState<LibraryPick[]>([]);
   useEffect(() => {
     const controller = new AbortController();
-    void DiscoveryApi.watchAvailable(api, controller.signal).then(status => setAvailable(status.configured), () => {});
+    void HomeApi.watchAvailable(api, controller.signal).then(status => setAvailable(status.configured), () => {});
     return () => controller.abort();
   }, [api]);
 
@@ -27,7 +27,7 @@ export function WatchTonight({ signedIn, onOpenMovie, onOpenSeries }: {
     setMood(label);
     setMessage("Picking from your library…");
     try {
-      const results = await DiscoveryApi.watchTonight(api, label, label.startsWith("Quick") ? 100 : undefined);
+      const results = await HomeApi.watchTonight(api, label, label.startsWith("Quick") ? 100 : undefined);
       setPicks(results);
       setMessage(results[0]?.reason ?? "No matches. Try another mood.");
     } catch {

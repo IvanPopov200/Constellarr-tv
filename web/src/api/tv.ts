@@ -118,6 +118,12 @@ export const TvApi = {
     return normalizeSeries(await client.get<Partial<Series>>(tvPath(id), { signal }));
   },
 
+  async history(client: ApiClient, id: string): Promise<HistoryEntry[]> {
+    return (await client.get<HistoryEntry[] | null>(tvPath(id, "/history"))) ?? [];
+  },
+};
+
+export const TvReleasesApi = {
   async searchReleases(client: ApiClient, id: string, target: TvTarget): Promise<SearchResults<Release>> {
     let failures: IndexerFailure[] = [];
     const releases =
@@ -136,9 +142,5 @@ export const TvApi = {
       releaseId: release.id,
       override: !release.decision.allowed,
     });
-  },
-
-  async history(client: ApiClient, id: string): Promise<HistoryEntry[]> {
-    return (await client.get<HistoryEntry[] | null>(tvPath(id, "/history"))) ?? [];
   },
 };

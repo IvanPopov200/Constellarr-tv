@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 import {
   ApiError,
   DiscoveryApi,
+  libraryShortcut,
   isAbortError,
   Permissions,
   type ExploreCard,
@@ -215,6 +216,7 @@ export function ExploreScreen(props: {
     props;
 
   const allowed = canAccessExplore(signedIn);
+  const canWriteRequests = hasPermission(signedIn, Permissions.REQUESTS_WRITE);
   const canPersonalize = hasPermission(signedIn, Permissions.LIBRARY_READ);
   const canReadRequests =
     signedIn.user === null ||
@@ -346,7 +348,7 @@ export function ExploreScreen(props: {
 
   const openCard = (card: ExploreCard, posterKey?: string) => {
     props.position.current = { filter, genre, query, heroIndex, posterKey };
-    const libraryId = card.libraryId?.trim();
+    const libraryId = libraryShortcut(card, canWriteRequests);
     if (libraryId) {
       if (card.mediaType === "movie") {
         onOpenMovie(libraryId);
@@ -500,7 +502,7 @@ export function ExploreScreen(props: {
           token={token}
           backdropUrl={activeHero.backdrop || activeHero.poster}
           primaryAction={{
-            label: activeHero.libraryId?.trim() ? "Open in library" : "View title",
+            label: libraryShortcut(activeHero, canWriteRequests) ? "Open in library" : "View title",
             defaultFocus: true,
             onClick: () => openCard(activeHero),
           }}

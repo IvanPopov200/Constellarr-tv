@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 import {
   ApiError,
   DiscoveryApi,
+  canRequestTitle,
+  libraryShortcut,
   formatRelativeOrDate,
   isAbortError,
   Permissions,
@@ -428,7 +430,7 @@ export function ExploreTitleScreen(props: {
   );
 
   const openRelatedCard = (relCard: ExploreCard) => {
-    const libId = relCard.libraryId?.trim();
+    const libId = libraryShortcut(relCard, canWriteRequests);
     if (libId) {
       if (relCard.mediaType === "movie") {
         onOpenMovie(libId);
@@ -529,8 +531,7 @@ export function ExploreTitleScreen(props: {
     card.rating > 0 ? `★ ${card.rating.toFixed(1)}` : null,
   ].filter((part): part is string => Boolean(part));
 
-  const canRequest = canWriteRequests && card.libraryStatus !== "available" &&
-    (!card.requestId || Boolean(card.requestSeasons?.length) || ["rejected", "cancelled"].includes(card.requestStatus ?? ""));
+  const canRequest = canWriteRequests && canRequestTitle(card);
   const manual = pendingConfirm === "manual";
   const scope = card.mediaType !== "tv" ? card.title : !seasons.length
     ? `${card.title} (all seasons, including future seasons)`

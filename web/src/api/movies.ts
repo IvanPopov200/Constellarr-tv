@@ -171,6 +171,12 @@ export const MoviesApi = {
     return normalizeMovie(await client.get<Partial<Movie>>(moviePath(id), { signal }));
   },
 
+  async history(client: ApiClient, id: string): Promise<HistoryEntry[]> {
+    return (await client.get<HistoryEntry[] | null>(moviePath(id, "/history"))) ?? [];
+  },
+};
+
+export const MovieReleasesApi = {
   async searchReleases(client: ApiClient, id: string): Promise<SearchResults<Release>> {
     let failures: IndexerFailure[] = [];
     const releases =
@@ -187,9 +193,5 @@ export const MoviesApi = {
       releaseId: release.id,
       override: !release.decision.allowed,
     });
-  },
-
-  async history(client: ApiClient, id: string): Promise<HistoryEntry[]> {
-    return (await client.get<HistoryEntry[] | null>(moviePath(id, "/history"))) ?? [];
   },
 };

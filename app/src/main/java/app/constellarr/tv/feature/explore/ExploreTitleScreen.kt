@@ -278,9 +278,7 @@ fun ExploreTitleScreen(
         else -> {
             val view = titleView ?: return
             val card = view.card
-            val canRequest = signedIn.hasPermission(Permissions.REQUESTS_WRITE) &&
-                (card.requestId.isNullOrBlank() || card.requestSeasons.isNotEmpty() ||
-                    card.requestStatus in listOf("rejected", "cancelled")) && card.libraryStatus != "available"
+            val canRequest = card.canRequest(signedIn)
             val scopeLabel = if (card.mediaType != "tv") card.title else
                 if (seasons.isEmpty()) "${card.title} (all seasons, including future seasons)"
                 else "${card.title} (seasons ${seasons.sorted().joinToString()})"
@@ -346,6 +344,11 @@ fun ExploreTitleScreen(
                             }
                             TvSecondaryButton("Request selection", { pendingConfirm = TitlePendingConfirm.Request })
                         }
+                    }
+                } else if (canRequest && !card.libraryId.isNullOrBlank()) {
+                    item {
+                        TvSecondaryButton("Request title", { pendingConfirm = TitlePendingConfirm.Request },
+                            modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal))
                     }
                 }
                 if (canRequest && canWriteLibrary && card.libraryId.isNullOrBlank()) {
@@ -479,6 +482,7 @@ fun ExploreTitleScreen(
                                         progress = if (relCard.libraryStatus == "downloading") relCard.progress?.toFloat() else null,
                                         onClick = {
                                             openExploreCard(
+                                                signedIn = signedIn,
                                                 card = relCard,
                                                 onOpenMovie = onOpenMovie,
                                                 onOpenSeries = onOpenSeries,

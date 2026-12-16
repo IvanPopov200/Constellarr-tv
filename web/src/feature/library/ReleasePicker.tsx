@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { formatBytes, MoviesApi, TvApi, type ApiClient, type Release, type SearchResults, type TvTarget } from "../../api";
+import { formatBytes, MovieReleasesApi, TvReleasesApi, type ApiClient, type Release, type SearchResults, type TvTarget } from "../../api";
 import { useBackHandler, useTvFocus } from "../../ui/focus";
 import { TvButton, TvConfirmDialog } from "../../ui/TvPrimitives";
 
@@ -33,7 +33,7 @@ export function ReleasePicker({ client, id, label, target, onClose }: {
     let active = true;
     setError("");
     setResult(null);
-    const search = target ? TvApi.searchReleases(client, id, target) : MoviesApi.searchReleases(client, id);
+    const search = target ? TvReleasesApi.searchReleases(client, id, target) : MovieReleasesApi.searchReleases(client, id);
     void search.then(
       (data) => { if (active) setResult(data); },
       (err: Error) => { if (active) setError(err.message); },
@@ -46,8 +46,8 @@ export function ReleasePicker({ client, id, label, target, onClose }: {
     setBusy(true);
     setError("");
     try {
-      if (target) await TvApi.grabRelease(client, id, target, selected);
-      else await MoviesApi.grabRelease(client, id, selected);
+      if (target) await TvReleasesApi.grabRelease(client, id, target, selected);
+      else await MovieReleasesApi.grabRelease(client, id, selected);
       setDone(true);
       setSelected(null);
     } catch (err) {
