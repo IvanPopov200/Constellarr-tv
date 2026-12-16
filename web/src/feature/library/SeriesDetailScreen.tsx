@@ -1,3 +1,5 @@
+import { ReleasePicker } from "./ReleasePicker";
+import type { TvTarget } from "../../api";
 import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import {
   ApiError,
@@ -15,6 +17,7 @@ import {
   TvApi,
   UNKNOWN_VALUE,
 } from "../../api";
+import { LibraryTrailer } from "../../ui/TrailerButton";
 import { FLAVOR } from "../../config/flavor";
 import type { SessionManager, SessionState } from "../../session";
 import { useBackHandler, usePointerFocusHandlers } from "../../ui/focus";
@@ -141,6 +144,8 @@ export function SeriesDetailScreen(props: {
     [session, signedIn.user],
   );
 
+  const canChoose = FLAVOR.features.downloads && session.can(Permissions.LIBRARY_WRITE);
+  const [target, setTarget] = useState<TvTarget | null>(null);
   const [series, setSeries] = useState<Series | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -159,6 +164,7 @@ export function SeriesDetailScreen(props: {
 
   useEffect(() => {
     setSeries(null);
+    setTarget(null);
     setLoading(true);
     setLoadError(null);
     setSelectedSeason(null);
@@ -172,7 +178,7 @@ export function SeriesDetailScreen(props: {
   useBackHandler(() => {
     onBack();
     return true;
-  }, true);
+  }, !target);
 
   const loadSeries = useCallback(
     async (silent: boolean, signal?: AbortSignal) => {
@@ -384,16 +390,24 @@ export function SeriesDetailScreen(props: {
                 }
               />
             ) : null}
+            {canChoose && <TvButton label="Series releases" onClick={() => setTarget({ season: -1, episode: 0 })} />}
             <TvButton
               label="Back"
               variant="secondary"
               defaultFocus={!nextPlayable}
               onClick={onBack}
             />
+            {FLAVOR.features.explore && <LibraryTrailer client={signedIn.api} type="tv" imdbId={series.metadata.imdbId} />}
           </div>
         </div>
       </div>
 
+      {canChoose && target && (
+        <ReleasePicker client={signedIn.api} id={series.id} target={target}
+          label={[series.metadata.title, target.episode ? formatEpisodeCode(target.season, target.episode)
+            : target.season >= 0 ? seasonLabel(target.season) : ""].filter(Boolean).join(" · ")}
+          onClose={() => setTarget(null)} />
+      )}
       {FLAVOR.features.downloads && series.error.trim().length > 0 ? (
         <div
           role="alert"
@@ -416,6 +430,10 @@ export function SeriesDetailScreen(props: {
           </h2>
 
           <div className="tv-chip-row" role="tablist" aria-label="Seasons">
+            {canChoose && activeSeasonGroup && (
+              <TvButton label={`Releases for ${seasonLabel(activeSeasonGroup.season)}`}
+                onClick={() => setTarget({ season: activeSeasonGroup.season, episode: 0 })} />
+            )}
             {seasons.map((group) => {
               const active = group.season === activeSeasonNumber;
               return (
@@ -512,6 +530,8 @@ export function SeriesDetailScreen(props: {
 
                     <div style={{ display: "flex", alignItems: "center", flexShrink: 0 }}>
                       <TvStatusPill status={epStatus} />
+                      {canChoose && <TvButton label="Releases"
+                        onClick={() => setTarget({ season: ep.season, episode: ep.number })} />}
                       {file ? (
                         <div style={{ marginLeft: 18 }}>
                           <TvButton

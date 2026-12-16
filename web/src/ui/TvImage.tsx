@@ -42,12 +42,10 @@ export function TvImage({
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    setResolvedUrl(null);
     setFailed(false);
     const req = resolveArtwork(serverUrl, token, src, pixelWidth);
-    if (!req) {
-      setResolvedUrl(null);
-      return;
-    }
+    if (!req) return;
     if (Object.keys(req.headers).length === 0 || !cache) {
       setResolvedUrl(req.uri);
       return;

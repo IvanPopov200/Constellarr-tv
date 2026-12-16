@@ -34,6 +34,7 @@ data class AuthUser(
     val createdAt: String = "",
     val lastLoginAt: String? = null,
     val jellyfinId: String = "",
+    val jellyfinRemoved: Boolean = false,
     val hasPassword: Boolean = false,
 )
 

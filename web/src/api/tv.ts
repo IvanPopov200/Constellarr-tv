@@ -2,8 +2,6 @@
 
 import type { ApiClient } from "./client";
 import {
-  type AutoSearchResult,
-  type DeleteResult,
   type HistoryEntry,
   type MediaFile,
   normalizeTitleMetadata,
@@ -120,45 +118,6 @@ export const TvApi = {
     return normalizeSeries(await client.get<Partial<Series>>(tvPath(id), { signal }));
   },
 
-  async setMonitored(client: ApiClient, id: string, monitored: boolean): Promise<Series> {
-    const updated = await client.post<Partial<Series>[]>("/tv/bulk", { ids: [id], monitored });
-    const first = updated[0];
-    if (!first) {
-      throw new Error("Server returned no updated series.");
-    }
-    return normalizeSeries(first);
-  },
-
-  async monitorSeason(
-    client: ApiClient,
-    seriesId: string,
-    season: number,
-    monitored: boolean,
-  ): Promise<Series> {
-    return normalizeSeries(
-      await client.post<Partial<Series>>(tvPath(seriesId, "/monitor"), { season, monitored }),
-    );
-  },
-
-  async monitorEpisodes(
-    client: ApiClient,
-    seriesId: string,
-    episodeIds: string[],
-    monitored: boolean,
-  ): Promise<Series> {
-    return normalizeSeries(
-      await client.post<Partial<Series>>(tvPath(seriesId, "/monitor"), { episodeIds, monitored }),
-    );
-  },
-
-  async refreshSeries(client: ApiClient, id: string): Promise<Series> {
-    return normalizeSeries(await client.post<Partial<Series>>(tvPath(id, "/refresh")));
-  },
-
-  deleteSeries(client: ApiClient, id: string, deleteFiles: boolean): Promise<DeleteResult> {
-    return client.delete<DeleteResult>(tvPath(id), { query: { deleteFiles } });
-  },
-
   async searchReleases(client: ApiClient, id: string, target: TvTarget): Promise<SearchResults<Release>> {
     let failures: IndexerFailure[] = [];
     const releases =
@@ -168,16 +127,6 @@ export const TvApi = {
         },
       })) ?? [];
     return { releases, failures };
-  },
-
-  async autoSearch(client: ApiClient, id: string, target: TvTarget): Promise<AutoSearchResult> {
-    let failures: IndexerFailure[] = [];
-    const result = await client.post<AutoSearchResult>(tvPath(id, "/search/auto"), target, {
-      onHeaders: (headers) => {
-        failures = parseIndexerFailures(headerValue(headers, "X-Indexer-Failures"));
-      },
-    });
-    return { ...result, failures };
   },
 
   grabRelease(client: ApiClient, id: string, target: TvTarget, release: Release): Promise<void> {

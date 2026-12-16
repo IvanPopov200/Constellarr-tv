@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import {
   ApiError,
-  type AutoSearchResult,
   formatBytes,
   formatDuration,
-  formatRelativeOrDate,
-  type IndexerFailure,
   isAbortError,
   type MediaFile,
   type Movie,
@@ -15,13 +12,13 @@ import {
   type StatusModel,
   statusForLibraryWord,
 } from "../../api";
+import { LibraryTrailer } from "../../ui/TrailerButton";
 import { FLAVOR } from "../../config/flavor";
 import type { SessionManager, SessionState } from "../../session";
 import { useBackHandler } from "../../ui/focus";
 import { TvImage } from "../../ui/TvImage";
 import {
   TvButton,
-  TvConfirmDialog,
   TvProgressBar,
   TvStatePanel,
   TvStatusPill,
@@ -29,7 +26,7 @@ import {
 
 const POLL_INTERVAL_MS = 20_000;
 
-type PendingConfirm = "refresh" | "autoSearch" | null;
+import { ReleasePicker } from "./ReleasePicker";
 
 interface ActionNotice {
   tone: "success" | "info" | "signal" | "destructive";
@@ -64,62 +61,6 @@ function fileName(path: string): string {
   const idx = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   const base = idx >= 0 ? path.slice(idx + 1) : path;
   return base.trim().length > 0 ? base : path;
-}
-
-function indexerFailureWarning(failures: IndexerFailure[]): string | null {
-  if (failures.length === 0) return null;
-  const details = failures
-    .map((f) => {
-      const retryNote = f.until?.trim() ? `, tried again ${formatRelativeOrDate(f.until)}` : "";
-      return `${f.indexer}: ${f.error}${retryNote}`;
-    })
-    .join("; ");
-  return `Not every indexer answered, so results may be missing. ${details}.`;
-}
-
-function describeAutoSearchResult(result: AutoSearchResult): ActionNotice {
-  const warning = indexerFailureWarning(result.failures);
-  const reason = result.reason?.trim() || null;
-  if (result.grabbed > 0) {
-    const titles = result.jobs.map((j) => j.title.trim()).filter((t) => t.length > 0);
-    let base: string;
-    if (result.grabbed === 1) {
-      base = titles[0] ? `${titles[0]} is now queued to download.` : "Queued 1 download.";
-    } else {
-      const suffix =
-        titles.length === 0
-          ? ""
-          : titles.length <= 3
-            ? `: ${titles.join(", ")}`
-            : `: ${titles.slice(0, 3).join(", ")} and ${titles.length - 3} more`;
-      base = `Queued ${result.grabbed} downloads${suffix}.`;
-    }
-    return {
-      tone: "success",
-      title: result.grabbed === 1 ? "Download started" : "Downloads started",
-      message: reason ? `${base} ${reason}` : base,
-      warning,
-    };
-  }
-  const checked =
-    result.considered > 0
-      ? `Considered ${result.considered} ${result.considered === 1 ? "release" : "releases"}.`
-      : "";
-  const detail =
-    reason ?? (result.considered > 0 ? "None fits the quality profile." : "No releases were found.");
-  return {
-    tone: "info",
-    title: "No release grabbed",
-    message: [checked, detail].filter((p) => p.length > 0).join(" "),
-    warning,
-  };
-}
-
-function autoSearchMessage(title: string, hasFiles: boolean): string {
-  if (hasFiles) {
-    return `Constellarr will search your indexers for ${title} and immediately start downloading the best upgrade that fits the quality profile, which may replace its existing file.`;
-  }
-  return `Constellarr will search your indexers for ${title} and immediately start downloading the best release that fits the quality profile.`;
 }
 
 function detailStatusForMovie(movie: Movie, livePercent: number | null): StatusModel {
@@ -217,9 +158,7 @@ export function MovieDetailScreen(props: {
   const [livePercent, setLivePercent] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm>(null);
-  const [actionBusy, setActionBusy] = useState(false);
-  const [notice, setNotice] = useState<ActionNotice | null>(null);
+  const [choosing, setChoosing] = useState(false);
   const [sseConnected, setSseConnected] = useState<boolean>(() => session.sseConnected);
 
   const mountedRef = useRef(true);
@@ -239,9 +178,7 @@ export function MovieDetailScreen(props: {
     setLivePercent(null);
     setLoading(true);
     setLoadError(null);
-    setPendingConfirm(null);
-    setActionBusy(false);
-    setNotice(null);
+    setChoosing(false);
   }, [movieId, connectionKey]);
 
   useEffect(() => {
@@ -252,7 +189,7 @@ export function MovieDetailScreen(props: {
   useBackHandler(() => {
     onBack();
     return true;
-  }, pendingConfirm === null);
+  }, !choosing);
 
   const loadMovie = useCallback(
     async (silent: boolean, signal?: AbortSignal) => {
@@ -382,41 +319,12 @@ export function MovieDetailScreen(props: {
   }
 
   const title = movie.metadata.title.trim() || "Untitled";
-  const usable = usableFiles(movie.files);
   const playableFile = bestFile(movie.files);
   const effectivePercent =
     movie.status === "downloading" ? (livePercent ?? movie.progress ?? null) : null;
   const status = detailStatusForMovie(movie, effectivePercent);
   const serverUrl = signedIn.connection.serverUrl;
   const token = signedIn.connection.token;
-
-  const executeConfirm = async (action: Exclude<PendingConfirm, null>) => {
-    if (actionBusy) return;
-    setActionBusy(true);
-    setPendingConfirm(null);
-    try {
-      if (action === "refresh") {
-        const updated = await MoviesApi.refreshMovie(signedIn.api, movie.id);
-        if (!mountedRef.current) return;
-        setMovie(updated);
-        setNotice({ tone: "success", title: "Metadata refreshed." });
-      } else {
-        const result = await MoviesApi.autoSearch(signedIn.api, movie.id);
-        if (!mountedRef.current) return;
-        setNotice(describeAutoSearchResult(result));
-        void loadMovie(true);
-      }
-    } catch (err) {
-      if (!mountedRef.current) return;
-      setNotice({
-        tone: "destructive",
-        title: action === "refresh" ? "Refresh failed" : "Auto-search failed",
-        message: describeError(err),
-      });
-    } finally {
-      if (mountedRef.current) setActionBusy(false);
-    }
-  };
 
   return (
     <div style={{ paddingBottom: 48 }}>
@@ -498,27 +406,12 @@ export function MovieDetailScreen(props: {
               defaultFocus={!playableFile}
               onClick={onBack}
             />
-            {canWriteLibrary ? (
-              <>
-                <TvButton
-                  label={actionBusy ? "Working…" : "Refresh metadata"}
-                  variant="secondary"
-                  disabled={actionBusy}
-                  onClick={() => setPendingConfirm("refresh")}
-                />
-                <TvButton
-                  label={playableFile ? "Auto-search upgrade" : "Auto-search"}
-                  variant="secondary"
-                  disabled={actionBusy}
-                  onClick={() => setPendingConfirm("autoSearch")}
-                />
-              </>
-            ) : null}
+            {FLAVOR.features.explore && <LibraryTrailer client={signedIn.api} type="movie" imdbId={movie.metadata.imdbId} />}
+            {canWriteLibrary && <TvButton label="Choose release" onClick={() => setChoosing(true)} />}
           </div>
         </div>
       </div>
 
-      {notice ? <NoticeBanner notice={notice} /> : null}
 
       {FLAVOR.features.downloads && movie.error.trim().length > 0 ? (
         <NoticeBanner
@@ -622,27 +515,9 @@ export function MovieDetailScreen(props: {
         </section>
       ) : null}
 
-      {canWriteLibrary ? (
-        <TvConfirmDialog
-          open={pendingConfirm !== null}
-          title={
-            pendingConfirm === "refresh"
-              ? `Refresh metadata for ${title}?`
-              : `Search automatically for ${title}?`
-          }
-          message={
-            pendingConfirm === "refresh"
-              ? "Constellarr will reload title details, artwork, and ratings from your metadata provider."
-              : autoSearchMessage(title, usable.length > 0)
-          }
-          confirmLabel={pendingConfirm === "refresh" ? "Refresh" : "Search & download"}
-          cancelLabel="Cancel"
-          onConfirm={() => {
-            if (pendingConfirm) void executeConfirm(pendingConfirm);
-          }}
-          onCancel={() => setPendingConfirm(null)}
-        />
-      ) : null}
+      {canWriteLibrary && choosing && (
+        <ReleasePicker client={signedIn.api} id={movie.id} label={title} onClose={() => setChoosing(false)} />
+      )}
     </div>
   );
 }

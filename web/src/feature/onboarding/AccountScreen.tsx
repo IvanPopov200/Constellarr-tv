@@ -1,3 +1,4 @@
+import { ExternalButton } from "../../ui/TrailerButton";
 import { useEffect, useMemo, useRef, useState, type JSX } from "react";
 import type { StatusModel } from "../../api/formatters";
 import { FLAVOR } from "../../config/flavor";
@@ -323,6 +324,13 @@ export function AccountScreen(props: {
         />
         <AccountDetailRow label="Platform" value={platformLabel} />
         <AccountDetailRow label="Edition" value={editionLabel} />
+        <AccountDetailRow label="Jellyfin" value={!signedIn.user ? "Checking…" : signedIn.user.jellyfinRemoved
+          ? "Account removed" : signedIn.user.jellyfinId ? "Linked" : "Not linked"} />
+        <div className="tv-chip-row">
+          {["Support", "Privacy", "Terms"].map(label =>
+            <ExternalButton key={label} label={label} url={`https://constellarr.stream/${label.toLowerCase()}/`} />
+          )}
+        </div>
       </section>
 
       <section style={{ marginBottom: 32 }}>

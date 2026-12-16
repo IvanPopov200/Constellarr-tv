@@ -487,6 +487,10 @@ export class TizenAvplayEngine implements PlaybackEngine {
     }
   }
 
+  get supportsSubtitleDelay(): boolean {
+    return this.selectedSubtitleId !== null && !this.usingNativeSubtitleOutput;
+  }
+
   getActiveSubtitleText(positionSeconds: number): string | null {
     if (this.destroyed || !this.selectedSubtitleId) return null;
     if (this.usingNativeSubtitleOutput) {

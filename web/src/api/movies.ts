@@ -1,7 +1,6 @@
 // Ported from app/src/main/java/app/constellarr/tv/core/api/MoviesApi.kt.
 
 import type { ApiClient } from "./client";
-import type { DownloadJob } from "./downloads";
 import {
   encodeUriComponentStrict,
   headerValue,
@@ -113,18 +112,6 @@ export interface SearchResults<T> {
   failures: IndexerFailure[];
 }
 
-export interface AutoSearchResult {
-  grabbed: number;
-  jobs: DownloadJob[];
-  considered: number;
-  reason?: string | null;
-  failures: IndexerFailure[];
-}
-
-export interface DeleteResult {
-  ok: boolean;
-}
-
 function moviePath(id: string, suffix = ""): string {
   return `/movies/${encodeUriComponentStrict(id)}${suffix}`;
 }
@@ -184,23 +171,6 @@ export const MoviesApi = {
     return normalizeMovie(await client.get<Partial<Movie>>(moviePath(id), { signal }));
   },
 
-  async setMonitored(client: ApiClient, id: string, monitored: boolean): Promise<Movie> {
-    const updated = await client.post<Partial<Movie>[]>("/movies/bulk", { ids: [id], monitored });
-    const first = updated[0];
-    if (!first) {
-      throw new Error("Server returned no updated movie.");
-    }
-    return normalizeMovie(first);
-  },
-
-  async refreshMovie(client: ApiClient, id: string): Promise<Movie> {
-    return normalizeMovie(await client.post<Partial<Movie>>(moviePath(id, "/refresh")));
-  },
-
-  deleteMovie(client: ApiClient, id: string, deleteFiles: boolean): Promise<DeleteResult> {
-    return client.delete<DeleteResult>(moviePath(id), { query: { deleteFiles } });
-  },
-
   async searchReleases(client: ApiClient, id: string): Promise<SearchResults<Release>> {
     let failures: IndexerFailure[] = [];
     const releases =
@@ -210,16 +180,6 @@ export const MoviesApi = {
         },
       })) ?? [];
     return { releases, failures };
-  },
-
-  async autoSearch(client: ApiClient, id: string): Promise<AutoSearchResult> {
-    let failures: IndexerFailure[] = [];
-    const result = await client.post<AutoSearchResult>(moviePath(id, "/search/auto"), undefined, {
-      onHeaders: (headers) => {
-        failures = parseIndexerFailures(headerValue(headers, "X-Indexer-Failures"));
-      },
-    });
-    return { ...result, failures };
   },
 
   grabRelease(client: ApiClient, id: string, release: Release): Promise<void> {

@@ -127,9 +127,11 @@ export interface DownloadStorage {
   hold?: string | null;
 }
 
-export interface RemoveTorrentResult {
-  id: string;
-  filesRemoved: boolean;
+export interface SubtitleJob {
+  kind: string;
+  language: string;
+  progress: number;
+  status: string;
 }
 
 function doneBytesForPercent(total: number, percent: number): number {
@@ -167,10 +169,6 @@ export function patchTorrentJobs(torrents: TorrentJob[], progress: TransferProgr
   const copy = torrents.slice();
   copy[index] = updated;
   return copy;
-}
-
-function jobPath(id: string): string {
-  return `/downloads/${encodeUriComponentStrict(id)}`;
 }
 
 function torrentPath(id: string): string {
@@ -300,43 +298,7 @@ export const DownloadsApi = {
     return client.get<DownloadStorage>("/downloads/storage", { signal });
   },
 
-  pauseAll(client: ApiClient): Promise<TransferPolicy> {
-    return client.post<TransferPolicy>("/downloads/pause");
-  },
-
-  resumeAll(client: ApiClient): Promise<TransferPolicy> {
-    return client.post<TransferPolicy>("/downloads/resume");
-  },
-
-  pauseDownload(client: ApiClient, id: string): Promise<DownloadJob> {
-    return client.post<DownloadJob>(`${jobPath(id)}/pause`);
-  },
-
-  resumeDownload(client: ApiClient, id: string): Promise<DownloadJob> {
-    return client.post<DownloadJob>(`${jobPath(id)}/resume`);
-  },
-
-  retryDownload(client: ApiClient, id: string): Promise<DownloadJob> {
-    return client.post<DownloadJob>(`${jobPath(id)}/retry`);
-  },
-
-  cancelDownload(client: ApiClient, id: string): Promise<DownloadJob> {
-    return client.post<DownloadJob>(`${jobPath(id)}/cancel`);
-  },
-
-  pauseTorrent(client: ApiClient, id: string): Promise<TorrentJob> {
-    return client.post<TorrentJob>(`${torrentPath(id)}/pause`);
-  },
-
-  resumeTorrent(client: ApiClient, id: string): Promise<TorrentJob> {
-    return client.post<TorrentJob>(`${torrentPath(id)}/resume`);
-  },
-
-  cancelTorrent(client: ApiClient, id: string): Promise<TorrentJob> {
-    return client.post<TorrentJob>(`${torrentPath(id)}/cancel`);
-  },
-
-  removeTorrent(client: ApiClient, id: string, deleteFiles: boolean): Promise<RemoveTorrentResult> {
-    return client.delete<RemoveTorrentResult>(torrentPath(id), { query: { files: deleteFiles } });
+  async activeSubtitles(client: ApiClient, signal: AbortSignal) {
+    return (await client.get<SubtitleJob[] | null>("/subtitles/jobs", { query: { active: 1, limit: 3 }, signal })) ?? [];
   },
 };

@@ -34,6 +34,7 @@ const CHANGE_TOPICS = new Set([
   "music",
   "subtitles",
   "requests",
+  "recommendations",
   "alerts",
 ]);
 
@@ -160,6 +161,7 @@ export async function streamEvents(options: StreamEventsOptions): Promise<void> 
           ...endpoint.headers,
           Accept: "text/event-stream",
         },
+        credentials: "omit",
         redirect: "manual",
         signal: controller.signal,
       });

@@ -3,6 +3,7 @@
 // Back-key stack navigation, and LG/Samsung store-compliant exit confirmation dialog.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ExplorePosition } from "../feature/explore/ExploreScreen";
 import { fetchActiveDownloadCount, renderFullFlavorRoute } from "@flavor-routes";
 import { Permissions } from "../api/auth";
 import type { PlaybackTarget } from "../api/playback";
@@ -130,6 +131,7 @@ export function TvAppShell({
   const [activeDownloads, setActiveDownloads] = useState(0);
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
 
+  const explorePosition = useRef<ExplorePosition | null>(null);
   const mainRef = useRef<HTMLDivElement | null>(null);
   const { focusFirstInScope, cursorVisible } = useTvFocus();
   const pointerHandlers = usePointerFocusHandlers();
@@ -149,6 +151,7 @@ export function TvAppShell({
 
   const navigateTop = useCallback(
     (route: TvRoute) => {
+      explorePosition.current = null;
       setHistory([route]);
       syncHash(route);
       window.requestAnimationFrame(() => {
@@ -405,6 +408,7 @@ export function TvAppShell({
       case "requests":
       case "downloads":
         return renderFullFlavorRoute(currentRoute, {
+          explorePosition,
           signedIn,
           session,
           onPlay: openPlayer,

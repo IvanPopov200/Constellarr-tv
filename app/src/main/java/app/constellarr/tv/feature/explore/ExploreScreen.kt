@@ -10,6 +10,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.saveable.rememberSaveable
+import app.constellarr.tv.core.api.ExploreRow
+import app.constellarr.tv.core.api.Tailored
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -26,7 +33,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.constellarr.tv.core.api.DiscoveryApi
@@ -84,8 +97,48 @@ fun ExploreScreen(
     var loading by remember(signedIn.connection) { mutableStateOf(true) }
     var error by remember(signedIn.connection) { mutableStateOf<Throwable?>(null) }
     var reloadTick by remember { mutableIntStateOf(0) }
-    var filter by remember { mutableStateOf(ExploreKindFilter.All) }
-    var heroIndex by remember { mutableIntStateOf(0) }
+    var filter by rememberSaveable { mutableStateOf(ExploreKindFilter.All) }
+    var heroIndex by rememberSaveable { mutableIntStateOf(0) }
+    var genre by rememberSaveable { mutableStateOf("") }
+    var editing by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var returnToPoster by rememberSaveable { mutableStateOf<String?>(null) }
+    val term = query.trim()
+    var results by remember(signedIn.api, term) { mutableStateOf<ExploreRow?>(null) }
+    var searchError by remember(signedIn.api, term) { mutableStateOf<String?>(null) }
+    var tailored by remember(signedIn.api) { mutableStateOf<Tailored?>(null) }
+
+    LaunchedEffect(signedIn.api, term) {
+        if (term.isEmpty()) return@LaunchedEffect
+        delay(350)
+        try {
+            results = ExploreRow("search", "Search results", DiscoveryApi.search(signedIn.api, term))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            searchError = describeApiError(e)
+        }
+    }
+
+    val canPersonalize = signedIn.hasPermission(Permissions.LIBRARY_READ)
+    LaunchedEffect(signedIn.api, reloadTick, canPersonalize) {
+        if (!canPersonalize) {
+            tailored = null
+            return@LaunchedEffect
+        }
+        try {
+            repeat(20) {
+                val response = DiscoveryApi.tailored(signedIn.api)
+                tailored = response
+                if (!response.refreshing) return@LaunchedEffect
+                delay(5_000)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            tailored = null // Optional on older servers and restricted accounts.
+        }
+    }
 
     LaunchedEffect(signedIn.connection, region, reloadTick) {
         val initial = data == null
@@ -116,6 +169,26 @@ fun ExploreScreen(
         while (true) {
             kotlinx.coroutines.delay(30_000L)
             reloadTick++
+        }
+    }
+
+    if (editing) {
+        Dialog(onDismissRequest = { editing = false }) {
+            val focus = remember { FocusRequester() }
+            LaunchedEffect(Unit) { focus.requestFocus() }
+            Column(
+                modifier = Modifier.background(ConstellarrColors.Raised).padding(ConstellarrSpace.Lg),
+                verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
+            ) {
+                OutlinedTextField(
+                    value = query, onValueChange = { query = it; genre = "" },
+                    singleLine = true, placeholder = { Text("Search Explore") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { editing = false }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                )
+                TvPrimaryButton("Show results", { editing = false })
+            }
         }
     }
 
@@ -189,9 +262,18 @@ fun ExploreScreen(
         }
 
         else -> {
-            val allRows = data?.rows.orEmpty()
-            val filteredRows = remember(allRows, filter) { filterExploreRows(allRows, filter) }
-            val featured = remember(filteredRows) { pickFeaturedCards(filteredRows, maxCount = 5) }
+            val rows = data?.rows.orEmpty()
+            val allRows = if (term.isEmpty()) rows else listOfNotNull(results)
+            val genres = remember(allRows, genre) {
+                (allRows.flatMap { row -> row.cards.flatMap { it.genres } } + genre).filter { it.isNotBlank() }.distinct().sorted()
+            }
+            val filteredRows = remember(allRows, filter, genre, tailored, term) {
+                if (term.isEmpty() && genre.isEmpty() && filter == ExploreKindFilter.All) curateExplore(rows, tailored)
+                else filterExploreRows(allRows, filter, genre)
+            }
+            val featured = remember(rows, term, genre, filter) {
+                if (term.isEmpty() && genre.isEmpty() && filter == ExploreKindFilter.All) pickFeaturedCards(rows) else emptyList()
+            }
             val activeHeroIndex = if (featured.isEmpty()) 0 else heroIndex.coerceIn(0, featured.lastIndex)
 
             LazyColumn(
@@ -306,7 +388,32 @@ fun ExploreScreen(
                     }
                 }
 
-                if (allRows.isEmpty()) {
+                item(key = "explore-query") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = ConstellarrSpace.OverscanHorizontal),
+                        horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
+                    ) {
+                        TvSecondaryButton(
+                            label = if (term.isEmpty()) "Search Explore" else "Search · $term",
+                            modifier = Modifier.weight(1f),
+                            onClick = { editing = true },
+                        )
+                        if (term.isNotEmpty()) TvSecondaryButton("Clear", { query = ""; genre = "" })
+                    }
+                }
+                if (genres.isNotEmpty()) item(key = "genres") {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = ConstellarrSpace.OverscanHorizontal),
+                        horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
+                    ) {
+                        items(listOf("") + genres, key = { it }) { name ->
+                            TvFilterChip(name.ifBlank { "All genres" }, genre == name, onClick = { genre = name })
+                        }
+                    }
+                }
+                if (term.isNotEmpty() && results == null) {
+                    item { Text(searchError ?: "Searching…", modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal)) }
+                } else if (term.isEmpty() && allRows.isEmpty() && filteredRows.isEmpty()) {
                     item(key = "explore-empty") {
                         TvEmptyState(
                             title = "Nothing to explore yet",
@@ -317,11 +424,13 @@ fun ExploreScreen(
                 } else if (filteredRows.isEmpty()) {
                     item(key = "explore-filter-empty") {
                         TvEmptyState(
-                            title = "No ${if (filter == ExploreKindFilter.Movie) "movies" else "series"} in these lists",
-                            message = "Switch back to All to see every trending list.",
+                            title = "No matching titles",
+                            message = "Try another title or clear your filters.",
                             actionLabel = "Show all",
                             onAction = {
                                 filter = ExploreKindFilter.All
+                                query = ""
+                                genre = ""
                                 heroIndex = 0
                             },
                             modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
@@ -330,9 +439,9 @@ fun ExploreScreen(
                 } else {
                     itemsIndexed(
                         items = filteredRows,
-                        key = { _, row -> row.id },
-                    ) { rowIndex, row ->
-                        val ranked = rowIndex == 0
+                        key = { _, row -> "rail-${row.id}" },
+                    ) { _, row ->
+                        val ranked = row.id == "trending-week"
                         val cards = if (ranked) row.cards.take(10) else row.cards
                         TvMediaRail(title = row.title) {
                             itemsIndexed(
@@ -341,9 +450,18 @@ fun ExploreScreen(
                             ) { cardIndex, card ->
                                 val subtitle = card.year?.takeIf { it > 0 }?.toString()
                                     ?: if (card.mediaType == "movie") "Movie" else "Series"
+                                val key = "${row.id}-${card.mediaType}-${card.tmdbId}"
+                                val focus = remember { FocusRequester() }
+                                LaunchedEffect(Unit) {
+                                    if (returnToPoster == key) {
+                                        focus.requestFocus()
+                                        returnToPoster = null
+                                    }
+                                }
                                 TvPosterCard(
+                                    modifier = Modifier.focusRequester(focus),
                                     title = card.title,
-                                    subtitle = subtitle,
+                                    subtitle = if (row.id == "for-you") card.overview else subtitle,
                                     artwork = resolveArtwork(serverUrl, token, card.poster, 320),
                                     kind = cardMediaKind(card.mediaType),
                                     status = exploreCardStatus(card),
@@ -352,6 +470,7 @@ fun ExploreScreen(
                                     progress = if (card.libraryStatus == "downloading") card.progress?.toFloat() else null,
                                     rank = if (ranked) cardIndex + 1 else null,
                                     onClick = {
+                                        returnToPoster = key
                                         openExploreCard(
                                             card = card,
                                             onOpenMovie = onOpenMovie,

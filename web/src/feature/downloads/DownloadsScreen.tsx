@@ -11,6 +11,7 @@ import {
   patchTorrentJobs,
   Permissions,
   type DownloadJob,
+  type SubtitleJob,
   type DownloadStorage,
   type JobLink,
   type ServerEvent,
@@ -23,26 +24,14 @@ import { useBackHandler, usePointerFocusHandlers, useTvFocus } from "../../ui/fo
 import { TvImage } from "../../ui/TvImage";
 import {
   TvButton,
-  TvConfirmDialog,
   TvProgressBar,
   TvStatePanel,
   TvStatusPill,
 } from "../../ui/TvPrimitives";
 
-type SignedInSession = Extract<SessionState, { status: "signedIn" }>;
 type TransferProtocol = "Usenet" | "Torrent";
 type TransferGroup = "Active" | "Attention" | "Finished";
 type DownloadsTab = "queue" | "finished";
-
-type TransferAction =
-  | "Pause"
-  | "Resume"
-  | "Retry"
-  | "Reimport"
-  | "Cancel"
-  | "Dismiss"
-  | "Remove"
-  | "Delete";
 
 interface Transfer {
   key: string;
@@ -61,7 +50,6 @@ interface Transfer {
   error: string | null;
   addedAt: string;
   finishedAt: string;
-  actions: TransferAction[];
 }
 
 interface TransferQueue {
@@ -70,23 +58,8 @@ interface TransferQueue {
   finished: Transfer[];
 }
 
-interface TransferConfirmation {
-  title: string;
-  message: string;
-  confirmLabel: string;
-  destructive: boolean;
-}
-
-interface PendingTransferConfirm {
-  transfer: Transfer;
-  action: TransferAction;
-  confirmation: TransferConfirmation;
-}
-
 const POLL_INTERVAL_MS = 10_000;
 const IMPORT_FAILED_MESSAGE = "The library could not import this download.";
-const KEPT_NOTICE =
-  "What has downloaded so far is kept for at least a day; a Retry within that time picks up where it stopped, and one after it starts over.";
 const RETRY_SUFFIX_REGEX = /;\s*retry the download$/i;
 
 const HELD_STATUS: StatusModel = { label: "Held", tone: "neutral" };
@@ -148,40 +121,6 @@ function linkLabel(link: JobLink): string {
   return `${link.title} · ${suffix}`;
 }
 
-function jobActions(job: DownloadJob): TransferAction[] {
-  const live = job.status !== "completed" && job.status !== "failed" && job.status !== "cancelled";
-  const failed = job.status === "failed" && !job.replaced;
-  const actions: TransferAction[] = [];
-  if (job.status === "paused") actions.push("Resume");
-  if (live && job.status !== "paused") actions.push("Pause");
-  if (failed || job.status === "cancelled") actions.push("Retry");
-  if (live) actions.push("Cancel");
-  if (failed) actions.push("Dismiss");
-  return actions;
-}
-
-function torrentActions(job: TorrentJob): TransferAction[] {
-  const extracting = job.processing?.state === "pending" || job.processing?.state === "running";
-  const done =
-    (job.status === "completed" || job.status === "failed" || job.status === "cancelled") &&
-    !extracting;
-  const importFailed = job.processing?.state === "failed";
-  const reimport = importFailed && job.status === "seeding";
-  const stopped =
-    job.status === "failed" || job.status === "cancelled" || (importFailed && !reimport);
-  const actions: TransferAction[] = [];
-  if (job.status === "paused") actions.push("Resume");
-  if (!done && job.status !== "paused") actions.push("Pause");
-  if (stopped) actions.push("Retry");
-  if (reimport) actions.push("Reimport");
-  if (!done && job.status !== "seeding") actions.push("Cancel");
-  if (done || job.status === "seeding") {
-    actions.push("Remove");
-    actions.push("Delete");
-  }
-  return actions;
-}
-
 function finishedStage(link: JobLink | null | undefined): {
   status: StatusModel;
   group: TransferGroup;
@@ -234,7 +173,6 @@ function fromDownloadJob(job: DownloadJob, paused: boolean): Transfer {
     error: errText,
     addedAt: job.createdAt,
     finishedAt: job.finishedAt ?? job.updatedAt,
-    actions: jobActions(job),
   };
 
   if (paused && (job.status === "queued" || job.status === "downloading")) {
@@ -320,7 +258,6 @@ function fromTorrentJob(job: TorrentJob, paused: boolean): Transfer {
     error: errText,
     addedAt: job.addedAt,
     finishedAt: job.completedAt ?? job.updatedAt,
-    actions: torrentActions(job),
   };
 
   if (processing === "pending" || processing === "running") {
@@ -421,166 +358,6 @@ function storageLine(storage: DownloadStorage): string {
   const reserve =
     storage.reserveBytes > 0 ? ` · keeps ${formatBytes(storage.reserveBytes)} clear` : "";
   return `${formatBytes(storage.freeBytes)} free of ${formatBytes(storage.totalBytes)}${reserve}`;
-}
-
-function actionLabel(action: TransferAction): string {
-  switch (action) {
-    case "Pause":
-      return "Pause";
-    case "Resume":
-      return "Resume";
-    case "Retry":
-      return "Retry";
-    case "Reimport":
-      return "Retry import";
-    case "Cancel":
-      return "Cancel download";
-    case "Dismiss":
-      return "Dismiss failure";
-    case "Remove":
-      return "Remove from list";
-    case "Delete":
-      return "Remove and delete files";
-  }
-}
-
-function transferActionConfirmation(
-  transfer: Transfer,
-  action: TransferAction,
-): TransferConfirmation {
-  const title = transfer.title;
-  const usenet = transfer.protocol === "Usenet";
-  const seeding = transfer.status.label === "Seeding" ? " and stops seeding" : "";
-
-  switch (action) {
-    case "Pause":
-      return {
-        title: "Pause this transfer?",
-        message: `${title} will pause in the queue until you resume it.`,
-        confirmLabel: "Pause",
-        destructive: false,
-      };
-    case "Resume":
-      return {
-        title: "Resume this transfer?",
-        message: `${title} will resume downloading in the queue.`,
-        confirmLabel: "Resume",
-        destructive: false,
-      };
-    case "Retry":
-      return {
-        title: "Download again?",
-        message: usenet
-          ? `${title} goes back into the queue. It picks up where it stopped while its partial download is still kept, and starts over otherwise.`
-          : `${title} goes back into the queue and picks up where it stopped.`,
-        confirmLabel: "Retry",
-        destructive: false,
-      };
-    case "Reimport":
-      return {
-        title: "Retry the import?",
-        message: `${title} keeps seeding while its downloaded files are prepared for the library again. Nothing downloads again.`,
-        confirmLabel: "Retry import",
-        destructive: false,
-      };
-    case "Cancel":
-      return {
-        title: "Cancel this download?",
-        message: usenet
-          ? `${title} stops. ${KEPT_NOTICE}`
-          : `${title} stops and stays in the list. Downloaded pieces are kept, so Retry picks up where it stopped.`,
-        confirmLabel: "Cancel download",
-        destructive: true,
-      };
-    case "Dismiss":
-      return {
-        title: "Dismiss this failure?",
-        message: `${title} moves to Finished. ${KEPT_NOTICE}`,
-        confirmLabel: "Dismiss",
-        destructive: false,
-      };
-    case "Remove":
-      return {
-        title: "Remove this torrent?",
-        message: `${title} leaves the list${seeding}. Its downloaded files stay on disk.`,
-        confirmLabel: "Remove",
-        destructive: true,
-      };
-    case "Delete": {
-      const size = transfer.bytesTotal > 0 ? ` (${formatBytes(transfer.bytesTotal)})` : "";
-      return {
-        title: "Remove and delete files?",
-        message: `${title} leaves the list${seeding}, and its downloaded files${size} are deleted from disk. Copies already imported into the library stay.`,
-        confirmLabel: "Delete files",
-        destructive: true,
-      };
-    }
-  }
-}
-
-function queuePauseConfirmation(pausing: boolean): TransferConfirmation {
-  if (pausing) {
-    return {
-      title: "Pause all transfers?",
-      message:
-        "Active and queued Usenet downloads and torrents will pause until you resume the queue.",
-      confirmLabel: "Pause all",
-      destructive: false,
-    };
-  }
-  return {
-    title: "Resume all transfers?",
-    message:
-      "Queued and held Usenet downloads and torrents start downloading, unless the schedule or low disk space still holds them. Transfers you paused one by one stay paused.",
-    confirmLabel: "Resume all",
-    destructive: false,
-  };
-}
-
-async function executeTransferAction(
-  signedIn: SignedInSession,
-  transfer: Transfer,
-  action: TransferAction,
-): Promise<void> {
-  const usenet = transfer.protocol === "Usenet";
-  switch (action) {
-    case "Pause":
-      if (usenet) {
-        await DownloadsApi.pauseDownload(signedIn.api, transfer.id);
-      } else {
-        await DownloadsApi.pauseTorrent(signedIn.api, transfer.id);
-      }
-      return;
-    case "Resume":
-      if (usenet) {
-        await DownloadsApi.resumeDownload(signedIn.api, transfer.id);
-      } else {
-        await DownloadsApi.resumeTorrent(signedIn.api, transfer.id);
-      }
-      return;
-    case "Retry":
-    case "Reimport":
-      if (usenet) {
-        await DownloadsApi.retryDownload(signedIn.api, transfer.id);
-      } else {
-        await DownloadsApi.resumeTorrent(signedIn.api, transfer.id);
-      }
-      return;
-    case "Cancel":
-    case "Dismiss":
-      if (usenet) {
-        await DownloadsApi.cancelDownload(signedIn.api, transfer.id);
-      } else {
-        await DownloadsApi.cancelTorrent(signedIn.api, transfer.id);
-      }
-      return;
-    case "Remove":
-      await DownloadsApi.removeTorrent(signedIn.api, transfer.id, false);
-      return;
-    case "Delete":
-      await DownloadsApi.removeTorrent(signedIn.api, transfer.id, true);
-      return;
-  }
 }
 
 function TabChip({
@@ -762,30 +539,20 @@ function TransferRow({
   );
 }
 
-function TransferActionModal({
+function TransferDetails({
   transfer,
-  canWrite,
-  busy,
-  error,
   onOpenLibrary,
-  onSelectAction,
   onClose,
 }: {
   transfer: Transfer;
-  canWrite: boolean;
-  busy: boolean;
-  error: string | null;
   onOpenLibrary: () => void;
-  onSelectAction: (action: TransferAction) => void;
   onClose: () => void;
 }) {
   const modalRef = useRef<HTMLDivElement | null>(null);
   const { focusFirstInScope } = useTvFocus();
 
   useBackHandler(() => {
-    if (!busy) {
-      onClose();
-    }
+    onClose();
     return true;
   }, true);
 
@@ -807,7 +574,6 @@ function TransferActionModal({
         transfer.link.mediaType === "tv" ||
         transfer.link.mediaType === "series"),
   );
-  const actions = canWrite ? transfer.actions : [];
 
   const statParts: string[] = [];
   if (transfer.bytesTotal > 0) {
@@ -872,15 +638,6 @@ function TransferActionModal({
           </p>
         ) : null}
 
-        {error ? (
-          <p
-            role="alert"
-            style={{ margin: "14px 0 0", fontSize: 22, color: "var(--color-destructive)" }}
-          >
-            {error}
-          </p>
-        ) : null}
-
         <div style={{ marginTop: 28, display: "flex", flexDirection: "column" }}>
           {canOpenLibrary ? (
             <div style={{ marginBottom: 14 }}>
@@ -888,33 +645,16 @@ function TransferActionModal({
                 label="Open in library"
                 variant="primary"
                 defaultFocus={takeDefaultFocus()}
-                disabled={busy}
                 onClick={onOpenLibrary}
               />
             </div>
           ) : null}
-
-          {actions.map((act) => {
-            const destructive = act === "Cancel" || act === "Remove" || act === "Delete";
-            return (
-              <div key={act} style={{ marginBottom: 14 }}>
-                <TvButton
-                  label={actionLabel(act)}
-                  variant={destructive ? "destructive" : "secondary"}
-                  defaultFocus={takeDefaultFocus()}
-                  disabled={busy}
-                  onClick={() => onSelectAction(act)}
-                />
-              </div>
-            );
-          })}
 
           <div>
             <TvButton
               label="Close"
               variant="secondary"
               defaultFocus={takeDefaultFocus()}
-              disabled={busy}
               onClick={onClose}
             />
           </div>
@@ -936,13 +676,12 @@ export function DownloadsScreen(props: {
     signedIn.user === null ||
     signedIn.user.permissions.includes(Permissions.DOWNLOADS_READ) ||
     session.can(Permissions.DOWNLOADS_READ);
-  const canWrite =
-    session.can(Permissions.DOWNLOADS_WRITE) ||
-    signedIn.user?.permissions.includes(Permissions.DOWNLOADS_WRITE) === true;
-
   const [usenetJobs, setUsenetJobs] = useState<DownloadJob[]>([]);
   const [torrentJobs, setTorrentJobs] = useState<TorrentJob[]>([]);
   const [policy, setPolicy] = useState<TransferPolicy | null>(null);
+  const canReadSubtitles = session.can(Permissions.SUBTITLES_READ);
+  const canReadStorage = session.can(Permissions.SETTINGS_READ);
+  const [subtitles, setSubtitles] = useState<SubtitleJob[]>([]);
   const [storage, setStorage] = useState<DownloadStorage | null>(null);
 
   const [loading, setLoading] = useState(true);
@@ -952,13 +691,6 @@ export function DownloadsScreen(props: {
 
   const [selectedTab, setSelectedTab] = useState<DownloadsTab>("queue");
   const [selectedTransferKey, setSelectedTransferKey] = useState<string | null>(null);
-  const [pendingConfirm, setPendingConfirm] = useState<PendingTransferConfirm | null>(null);
-  const [actionBusy, setActionBusy] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
-
-  const [pendingQueuePause, setPendingQueuePause] = useState<boolean | null>(null);
-  const [queuePauseBusy, setQueuePauseBusy] = useState(false);
-  const [queuePauseError, setQueuePauseError] = useState<string | null>(null);
 
   const [sseConnected, setSseConnected] = useState(session.sseConnected);
 
@@ -994,11 +726,12 @@ export function DownloadsScreen(props: {
     activeAbortRef.current = controller;
 
     try {
-      const [usenetRes, torrentsRes, policyRes, storageRes] = await Promise.allSettled([
+      const [usenetRes, torrentsRes, policyRes, storageRes, subtitleRes] = await Promise.allSettled([
         DownloadsApi.listDownloads(signedIn.api, DownloadsApi.HISTORY_LIMIT, controller.signal),
         DownloadsApi.listTorrents(signedIn.api, controller.signal),
         DownloadsApi.getPolicy(signedIn.api, controller.signal),
-        DownloadsApi.getStorage(signedIn.api.withoutAuthCallback(), controller.signal),
+        canReadStorage ? DownloadsApi.getStorage(signedIn.api.withoutAuthCallback(), controller.signal) : null,
+        canReadSubtitles ? DownloadsApi.activeSubtitles(signedIn.api, controller.signal) : [],
       ]);
 
       if (!mountedRef.current || controller.signal.aborted) return;
@@ -1038,6 +771,7 @@ export function DownloadsScreen(props: {
       if (policyRes.status === "fulfilled") {
         setPolicy(policyRes.value);
       }
+      setSubtitles(subtitleRes.status === "fulfilled" ? subtitleRes.value : []);
       if (storageRes.status === "fulfilled") {
         setStorage(storageRes.value);
       }
@@ -1052,7 +786,7 @@ export function DownloadsScreen(props: {
         void fetchAll();
       }
     }
-  }, [hasReadAccess, signedIn.api]);
+  }, [hasReadAccess, signedIn.api, canReadStorage, canReadSubtitles]);
 
   useEffect(() => {
     activeAbortRef.current?.abort();
@@ -1069,8 +803,6 @@ export function DownloadsScreen(props: {
     setForbidden(false);
     setTorrentsWarning(null);
     setSelectedTransferKey(null);
-    setPendingConfirm(null);
-    setPendingQueuePause(null);
     void fetchAll();
   }, [fetchAll, signedIn.connection.serverUrl, signedIn.connection.token]);
 
@@ -1120,7 +852,7 @@ export function DownloadsScreen(props: {
       if (
         event.type === "resync" ||
         (event.type === "topicChanged" &&
-          (event.topic === "downloads" || event.topic === "torrents"))
+          (event.topic === "downloads" || event.topic === "torrents" || event.topic === "subtitles"))
       ) {
         void fetchAll();
       }
@@ -1181,7 +913,6 @@ export function DownloadsScreen(props: {
   const token = signedIn.connection.token;
   const configPaused = policy?.config.paused === true;
   const isPaused = configPaused || effective?.paused === true;
-  const canControlQueue = canWrite && policy !== null;
 
   const bannerHeadline = isPaused
     ? "Paused"
@@ -1189,7 +920,7 @@ export function DownloadsScreen(props: {
       ? formatSpeed(totalSpeed)
       : "Idle";
   const bannerDetail = isPaused
-    ? "Usenet and torrents wait until you resume"
+    ? "Resume transfers in the main Constellarr app."
     : queue.active.length > 0
       ? `${queue.active.length} active ${queue.active.length === 1 ? "transfer" : "transfers"}`
       : "Nothing is moving right now";
@@ -1208,61 +939,20 @@ export function DownloadsScreen(props: {
         : storagePercent > 90
       : false;
 
-  const queuePauseSpec =
-    pendingQueuePause !== null ? queuePauseConfirmation(pendingQueuePause) : null;
-
-  const handleConfirmQueuePause = () => {
-    if (queuePauseBusy || pendingQueuePause === null) return;
-    const pausing = pendingQueuePause;
-    setQueuePauseBusy(true);
-    setQueuePauseError(null);
-
-    const request = pausing
-      ? DownloadsApi.pauseAll(signedIn.api)
-      : DownloadsApi.resumeAll(signedIn.api);
-
-    void request
-      .then((nextPolicy) => {
-        setPolicy(nextPolicy);
-        setPendingQueuePause(null);
-        void fetchAll();
-      })
-      .catch((err: unknown) => {
-        setPendingQueuePause(null);
-        setQueuePauseError(describeError(err));
-      })
-      .finally(() => {
-        setQueuePauseBusy(false);
-      });
-  };
-
-  const handleConfirmTransferAction = () => {
-    if (actionBusy || !pendingConfirm) return;
-    const { transfer, action } = pendingConfirm;
-    setActionBusy(true);
-    setActionError(null);
-
-    void executeTransferAction(signedIn, transfer, action)
-      .then(() => {
-        setPendingConfirm(null);
-        setSelectedTransferKey(null);
-        void fetchAll();
-      })
-      .catch((err: unknown) => {
-        setPendingConfirm(null);
-        setActionError(describeError(err));
-      })
-      .finally(() => {
-        setActionBusy(false);
-      });
-  };
-
   return (
     <div>
       <div className="tv-page-header">
         <h1 className="tv-page-title">Downloads</h1>
       </div>
 
+      {canReadSubtitles && subtitles.length > 0 && (
+        <section role="status" className="tv-rail">
+          <h2 className="tv-rail__title">Subtitle activity</h2>
+          {subtitles.map((job, index) => <p key={index} className="tv-page-subtitle">
+            {[job.language, job.kind, job.status, Math.max(0, Math.min(100, job.progress)) + "%"].filter(Boolean).join(" · ")}
+          </p>)}
+        </section>
+      )}
       {loading ? (
         <TvStatePanel
           tone="loading"
@@ -1313,21 +1003,6 @@ export function DownloadsScreen(props: {
             </div>
           ) : null}
 
-          {queuePauseError ? (
-            <div
-              className="tv-panel"
-              role="alert"
-              style={{ borderColor: "rgba(255, 69, 58, 0.45)", padding: "22px 30px" }}
-            >
-              <div style={{ fontSize: 24, fontWeight: 700, color: "var(--color-destructive)" }}>
-                Could not update queue state
-              </div>
-              <div style={{ marginTop: 6, fontSize: 21, color: "var(--color-muted-foreground)" }}>
-                {queuePauseError}
-              </div>
-            </div>
-          ) : null}
-
           <div className="tv-panel">
             <div
               style={{
@@ -1359,17 +1034,6 @@ export function DownloadsScreen(props: {
                 </div>
               </div>
 
-              {canControlQueue ? (
-                <TvButton
-                  label={configPaused ? "Resume all" : "Pause all"}
-                  variant={configPaused ? "primary" : "secondary"}
-                  disabled={queuePauseBusy}
-                  onClick={() => {
-                    setQueuePauseError(null);
-                    setPendingQueuePause(!configPaused);
-                  }}
-                />
-              ) : null}
             </div>
 
             {storage && storagePercent !== null ? (
@@ -1442,7 +1106,6 @@ export function DownloadsScreen(props: {
                         token={token}
                         defaultFocus={idx === 0}
                         onSelect={() => {
-                          setActionError(null);
                           setSelectedTransferKey(transfer.key);
                         }}
                       />
@@ -1465,7 +1128,6 @@ export function DownloadsScreen(props: {
                         token={token}
                         defaultFocus={queue.attention.length === 0 && idx === 0}
                         onSelect={() => {
-                          setActionError(null);
                           setSelectedTransferKey(transfer.key);
                         }}
                       />
@@ -1489,7 +1151,6 @@ export function DownloadsScreen(props: {
                   token={token}
                   defaultFocus={idx === 0}
                   onSelect={() => {
-                    setActionError(null);
                     setSelectedTransferKey(transfer.key);
                   }}
                 />
@@ -1511,12 +1172,9 @@ export function DownloadsScreen(props: {
         </>
       )}
 
-      {selectedTransfer && !pendingConfirm ? (
-        <TransferActionModal
+      {selectedTransfer ? (
+        <TransferDetails
           transfer={selectedTransfer}
-          canWrite={canWrite}
-          busy={actionBusy}
-          error={actionError}
           onOpenLibrary={() => {
             const link = selectedTransfer.link;
             setSelectedTransferKey(null);
@@ -1528,52 +1186,7 @@ export function DownloadsScreen(props: {
               }
             }
           }}
-          onSelectAction={(action) => {
-            setActionError(null);
-            setPendingConfirm({
-              transfer: selectedTransfer,
-              action,
-              confirmation: transferActionConfirmation(selectedTransfer, action),
-            });
-          }}
-          onClose={() => {
-            if (!actionBusy) {
-              setActionError(null);
-              setSelectedTransferKey(null);
-            }
-          }}
-        />
-      ) : null}
-
-      {queuePauseSpec ? (
-        <TvConfirmDialog
-          open={pendingQueuePause !== null}
-          title={queuePauseSpec.title}
-          message={queuePauseSpec.message}
-          confirmLabel={queuePauseBusy ? "Updating…" : queuePauseSpec.confirmLabel}
-          destructive={queuePauseSpec.destructive}
-          onConfirm={handleConfirmQueuePause}
-          onCancel={() => {
-            if (!queuePauseBusy) {
-              setPendingQueuePause(null);
-            }
-          }}
-        />
-      ) : null}
-
-      {pendingConfirm ? (
-        <TvConfirmDialog
-          open={Boolean(pendingConfirm)}
-          title={pendingConfirm.confirmation.title}
-          message={pendingConfirm.confirmation.message}
-          confirmLabel={actionBusy ? "Working…" : pendingConfirm.confirmation.confirmLabel}
-          destructive={pendingConfirm.confirmation.destructive}
-          onConfirm={handleConfirmTransferAction}
-          onCancel={() => {
-            if (!actionBusy) {
-              setPendingConfirm(null);
-            }
-          }}
+          onClose={() => setSelectedTransferKey(null)}
         />
       ) : null}
     </div>

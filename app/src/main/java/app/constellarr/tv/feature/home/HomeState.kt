@@ -83,7 +83,7 @@ data class ActiveTransferItem(
 )
 
 sealed interface HomeSpotlight {
-    data class Resume(val item: JellyfinHomeItem) : HomeSpotlight
+    data class Resume(val item: JellyfinHomeItem, val next: Boolean = false) : HomeSpotlight
     data class Explore(val card: ExploreCard, val rowTitle: String) : HomeSpotlight
     data class Recent(val card: RecentLibraryCard) : HomeSpotlight
 }
@@ -139,7 +139,7 @@ data class HomeUiState(
         get() = buildActiveTransfers(downloads, torrents, policy?.effective?.paused == true)
 
     val spotlight: HomeSpotlight?
-        get() = pickHomeSpotlight(continueWatching, exploreRow, recentlyAdded)
+        get() = pickHomeSpotlight(continueWatching, exploreRow, recentlyAdded, nextUp)
 
     fun hasAnyContent(): Boolean =
         continueWatching.isNotEmpty() ||
@@ -339,8 +339,10 @@ fun pickHomeSpotlight(
     continueWatching: List<JellyfinHomeItem>,
     exploreRow: ExploreRow?,
     recentlyAdded: List<RecentLibraryCard>,
+    nextUp: List<JellyfinHomeItem> = emptyList(),
 ): HomeSpotlight? {
     continueWatching.firstOrNull()?.let { return HomeSpotlight.Resume(it) }
+    nextUp.firstOrNull()?.let { return HomeSpotlight.Resume(it, next = true) }
     if (exploreRow != null && exploreRow.cards.isNotEmpty()) {
         val featured = exploreRow.cards.firstOrNull { it.backdrop.isNotBlank() } ?: exploreRow.cards.first()
         return HomeSpotlight.Explore(card = featured, rowTitle = exploreRow.title)

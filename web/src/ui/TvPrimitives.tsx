@@ -84,6 +84,7 @@ export function TvAvatar({
 }
 
 interface TvPosterCardProps {
+  exploreKey?: string;
   title: string;
   subtitle?: string | null;
   serverUrl: string;
@@ -98,6 +99,7 @@ interface TvPosterCardProps {
 }
 
 export function TvPosterCard({
+  exploreKey,
   title,
   subtitle,
   serverUrl,
@@ -117,6 +119,7 @@ export function TvPosterCard({
       data-focusable="true"
       data-focus-default={defaultFocus ? "true" : undefined}
       onClick={onClick}
+      data-explore-key={exploreKey}
       className="tv-poster-card"
       {...pointer}
     >

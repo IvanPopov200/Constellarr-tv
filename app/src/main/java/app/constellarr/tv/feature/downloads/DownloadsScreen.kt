@@ -22,8 +22,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -41,7 +39,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -53,6 +50,7 @@ import androidx.tv.material3.Surface
 import app.constellarr.tv.core.api.ApiError
 import app.constellarr.tv.core.api.ApiErrorKind
 import app.constellarr.tv.core.api.DownloadJob
+import app.constellarr.tv.core.api.SubtitleJob
 import app.constellarr.tv.core.api.DownloadStorage
 import app.constellarr.tv.core.api.DownloadsApi
 import app.constellarr.tv.core.api.Permissions
@@ -72,7 +70,6 @@ import app.constellarr.tv.core.ui.MediaKind
 import app.constellarr.tv.core.ui.PosterFallbackCard
 import app.constellarr.tv.core.ui.StatusTone
 import app.constellarr.tv.core.ui.TvCallout
-import app.constellarr.tv.core.ui.TvConfirmDialog
 import app.constellarr.tv.core.ui.TvEmptyState
 import app.constellarr.tv.core.ui.TvErrorState
 import app.constellarr.tv.core.ui.TvFilterChip
@@ -98,12 +95,6 @@ private enum class DownloadsTab {
     Queue,
     Finished,
 }
-
-private data class PendingTransferConfirm(
-    val transfer: Transfer,
-    val action: TransferAction,
-    val confirmation: TransferConfirmation,
-)
 
 private const val POLL_INTERVAL_MS = 5_000L
 
@@ -134,7 +125,8 @@ fun DownloadsScreen(
         return
     }
 
-    val canWrite = user?.permissions?.contains(Permissions.DOWNLOADS_WRITE) == true
+    val canReadSubtitles = user?.permissions?.contains(Permissions.SUBTITLES_READ) == true
+    var subtitles by remember(signedIn.connection, canReadSubtitles) { mutableStateOf(emptyList<SubtitleJob>()) }
     val canReadSettings = user?.permissions?.contains(Permissions.SETTINGS_READ) == true
     val sseConnected by sessionManager.sseConnected.collectAsState()
     val scope = rememberCoroutineScope()
@@ -142,7 +134,7 @@ fun DownloadsScreen(
     var usenetJobs by remember(signedIn.connection) { mutableStateOf<List<DownloadJob>>(emptyList()) }
     var torrentJobs by remember(signedIn.connection) { mutableStateOf<List<TorrentJob>>(emptyList()) }
     var policy by remember(signedIn.connection) { mutableStateOf<TransferPolicy?>(null) }
-    var storage by remember(signedIn.connection) { mutableStateOf<DownloadStorage?>(null) }
+    var storage by remember(signedIn.connection, canReadSettings) { mutableStateOf<DownloadStorage?>(null) }
 
     var loading by remember(signedIn.connection) { mutableStateOf(true) }
     var loadError by remember(signedIn.connection) { mutableStateOf<String?>(null) }
@@ -151,13 +143,6 @@ fun DownloadsScreen(
 
     var selectedTab by remember { mutableStateOf(DownloadsTab.Queue) }
     var selectedTransferKey by remember { mutableStateOf<String?>(null) }
-    var pendingConfirm by remember { mutableStateOf<PendingTransferConfirm?>(null) }
-    var actionBusy by remember { mutableStateOf(false) }
-    var actionError by remember { mutableStateOf<String?>(null) }
-
-    var pendingQueuePause by remember { mutableStateOf<Boolean?>(null) }
-    var queuePauseBusy by remember { mutableStateOf(false) }
-    var queuePauseError by remember { mutableStateOf<String?>(null) }
 
     val reloadSignals = remember(signedIn.connection) { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
 
@@ -166,6 +151,9 @@ fun DownloadsScreen(
             coroutineScope {
                 val usenetDeferred = async { runCatching { DownloadsApi.listDownloads(signedIn.api) } }
                 val torrentsDeferred = async { runCatching { DownloadsApi.listTorrents(signedIn.api) } }
+                val subtitleDeferred = if (canReadSubtitles) async {
+                    runCatching { DownloadsApi.activeSubtitles(signedIn.api) }.getOrNull()
+                } else null
                 val policyDeferred = async { runCatching { DownloadsApi.getPolicy(signedIn.api) } }
                 val storageDeferred = if (canReadSettings) {
                     async { runCatching { DownloadsApi.getStorage(signedIn.api) } }
@@ -176,6 +164,7 @@ fun DownloadsScreen(
                 val usenetRes = usenetDeferred.await()
                 val torrentsRes = torrentsDeferred.await()
                 val policyRes = policyDeferred.await()
+                subtitles = subtitleDeferred?.await().orEmpty()
                 val storageRes = storageDeferred?.await()
 
                 val usenetErr = usenetRes.exceptionOrNull()
@@ -221,12 +210,12 @@ fun DownloadsScreen(
         }
     }
 
-    LaunchedEffect(signedIn.connection, canReadSettings) {
+    LaunchedEffect(signedIn.connection, canReadSettings, canReadSubtitles) {
         fetchAll()
     }
 
     // Coalesce burst reload requests into sequential refreshes.
-    LaunchedEffect(reloadSignals, canReadSettings) {
+    LaunchedEffect(reloadSignals, canReadSettings, canReadSubtitles) {
         reloadSignals.collect {
             fetchAll()
         }
@@ -277,7 +266,7 @@ fun DownloadsScreen(
                     }
                 }
                 is ServerEvent.TopicChanged -> {
-                    if (event.topic == "downloads" || event.topic == "torrents") {
+                    if (event.topic in setOf("downloads", "torrents", "subtitles")) {
                         reloadSignals.tryEmit(Unit)
                     }
                 }
@@ -288,7 +277,7 @@ fun DownloadsScreen(
     }
 
     // Poll every 5s only when SSE is disconnected.
-    LaunchedEffect(signedIn.connection, sseConnected, canReadSettings) {
+    LaunchedEffect(signedIn.connection, sseConnected, canReadSettings, canReadSubtitles) {
         if (sseConnected) return@LaunchedEffect
         while (isActive) {
             delay(POLL_INTERVAL_MS)
@@ -381,6 +370,16 @@ fun DownloadsScreen(
                 }
             }
 
+            if (subtitles.isNotEmpty()) item(key = "subtitles") {
+                TvCallout(
+                    title = "Subtitle activity",
+                    message = subtitles.joinToString("\n") {
+                        listOf(it.language, it.kind, it.status, "${it.progress.coerceIn(0, 100)}%")
+                            .filter(String::isNotBlank).joinToString(" · ")
+                    },
+                    tone = StatusTone.Signal,
+                )
+            }
             item(key = "status-banner") {
                 DownloadsStatusBanner(
                     configPaused = policy?.config?.paused == true,
@@ -388,12 +387,6 @@ fun DownloadsScreen(
                     totalSpeed = totalSpeed,
                     activeCount = queue.active.size,
                     storage = storage,
-                    canControlQueue = canWrite && policy != null,
-                    queuePauseBusy = queuePauseBusy,
-                    onToggleQueuePause = {
-                        queuePauseError = null
-                        pendingQueuePause = !(policy?.config?.paused == true)
-                    },
                 )
             }
 
@@ -435,7 +428,6 @@ fun DownloadsScreen(
                                 transfer = transfer,
                                 signedIn = signedIn,
                                 onClick = {
-                                    actionError = null
                                     selectedTransferKey = transfer.key
                                 },
                             )
@@ -453,7 +445,6 @@ fun DownloadsScreen(
                                 transfer = transfer,
                                 signedIn = signedIn,
                                 onClick = {
-                                    actionError = null
                                     selectedTransferKey = transfer.key
                                 },
                             )
@@ -474,7 +465,6 @@ fun DownloadsScreen(
                             transfer = transfer,
                             signedIn = signedIn,
                             onClick = {
-                                actionError = null
                                 selectedTransferKey = transfer.key
                             },
                         )
@@ -492,55 +482,10 @@ fun DownloadsScreen(
         }
     }
 
-    // Queue-wide pause/resume confirmation dialog.
-    val pauseTarget = pendingQueuePause
-    if (pauseTarget != null) {
-        val confirmSpec = queuePauseConfirmation(pausing = pauseTarget)
-        TvConfirmDialog(
-            title = confirmSpec.title,
-            message = confirmSpec.message,
-            confirmLabel = confirmSpec.confirmLabel,
-            destructive = confirmSpec.destructive,
-            busy = queuePauseBusy,
-            error = queuePauseError,
-            onConfirm = {
-                scope.launch {
-                    queuePauseBusy = true
-                    queuePauseError = null
-                    try {
-                        policy = if (pauseTarget) {
-                            DownloadsApi.pauseAll(signedIn.api)
-                        } else {
-                            DownloadsApi.resumeAll(signedIn.api)
-                        }
-                        pendingQueuePause = null
-                        reloadSignals.tryEmit(Unit)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        queuePauseError = e.message ?: "Could not update queue state."
-                    } finally {
-                        queuePauseBusy = false
-                    }
-                }
-            },
-            onDismiss = {
-                if (!queuePauseBusy) {
-                    pendingQueuePause = null
-                    queuePauseError = null
-                }
-            },
-        )
-    }
-
-    // Transfer actions dialog.
     val activeDialogTransfer = selectedTransfer
-    if (activeDialogTransfer != null && pendingConfirm == null) {
-        TransferActionsDialog(
+    if (activeDialogTransfer != null) {
+        TransferDetailsDialog(
             transfer = activeDialogTransfer,
-            canWrite = canWrite,
-            busy = actionBusy,
-            error = actionError,
             onOpenInLibrary = {
                 val link = activeDialogTransfer.link
                 selectedTransferKey = null
@@ -551,72 +496,7 @@ fun DownloadsScreen(
                     }
                 }
             },
-            onSelectAction = { action ->
-                val confirmSpec = transferActionConfirmation(activeDialogTransfer, action)
-                if (confirmSpec != null) {
-                    actionError = null
-                    pendingConfirm = PendingTransferConfirm(activeDialogTransfer, action, confirmSpec)
-                } else {
-                    scope.launch {
-                        actionBusy = true
-                        actionError = null
-                        try {
-                            executeTransferAction(signedIn.api, activeDialogTransfer, action)
-                            selectedTransferKey = null
-                            reloadSignals.tryEmit(Unit)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            actionError = e.message ?: "${transferActionLabel(action)} failed."
-                        } finally {
-                            actionBusy = false
-                        }
-                    }
-                }
-            },
-            onDismiss = {
-                if (!actionBusy) {
-                    selectedTransferKey = null
-                    actionError = null
-                }
-            },
-        )
-    }
-
-    // Consequential transfer action confirmation dialog.
-    val confirmAction = pendingConfirm
-    if (confirmAction != null) {
-        TvConfirmDialog(
-            title = confirmAction.confirmation.title,
-            message = confirmAction.confirmation.message,
-            confirmLabel = confirmAction.confirmation.confirmLabel,
-            destructive = confirmAction.confirmation.destructive,
-            busy = actionBusy,
-            error = actionError,
-            onConfirm = {
-                scope.launch {
-                    actionBusy = true
-                    actionError = null
-                    try {
-                        executeTransferAction(signedIn.api, confirmAction.transfer, confirmAction.action)
-                        pendingConfirm = null
-                        selectedTransferKey = null
-                        reloadSignals.tryEmit(Unit)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        actionError = e.message ?: "${transferActionLabel(confirmAction.action)} failed."
-                    } finally {
-                        actionBusy = false
-                    }
-                }
-            },
-            onDismiss = {
-                if (!actionBusy) {
-                    pendingConfirm = null
-                    actionError = null
-                }
-            },
+            onDismiss = { selectedTransferKey = null },
         )
     }
 }
@@ -628,9 +508,6 @@ private fun DownloadsStatusBanner(
     totalSpeed: Long,
     activeCount: Int,
     storage: DownloadStorage?,
-    canControlQueue: Boolean,
-    queuePauseBusy: Boolean,
-    onToggleQueuePause: () -> Unit,
 ) {
     val shape = RoundedCornerShape(ConstellarrRadius.Xl)
     val paused = configPaused || effectivePaused
@@ -640,7 +517,7 @@ private fun DownloadsStatusBanner(
         else -> "Idle"
     }
     val detail = when {
-        paused -> "Usenet and torrents wait until you resume"
+        paused -> "Resume transfers in the main Constellarr app."
         activeCount > 0 -> "$activeCount active ${if (activeCount == 1) "transfer" else "transfers"}"
         else -> "Nothing is moving right now"
     }
@@ -682,24 +559,6 @@ private fun DownloadsStatusBanner(
                 )
             }
 
-            if (canControlQueue) {
-                Spacer(modifier = Modifier.width(ConstellarrSpace.Lg))
-                if (configPaused) {
-                    TvPrimaryButton(
-                        label = "Resume all",
-                        icon = Icons.Rounded.PlayArrow,
-                        busy = queuePauseBusy,
-                        onClick = onToggleQueuePause,
-                    )
-                } else {
-                    TvSecondaryButton(
-                        label = "Pause all",
-                        icon = Icons.Rounded.Pause,
-                        busy = queuePauseBusy,
-                        onClick = onToggleQueuePause,
-                    )
-                }
-            }
         }
 
         if (storage != null && storage.totalBytes > 0L) {
@@ -914,13 +773,9 @@ private fun TransferLeadingArt(
 }
 
 @Composable
-private fun TransferActionsDialog(
+private fun TransferDetailsDialog(
     transfer: Transfer,
-    canWrite: Boolean,
-    busy: Boolean,
-    error: String?,
     onOpenInLibrary: () -> Unit,
-    onSelectAction: (TransferAction) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val firstButtonFocus = remember { FocusRequester() }
@@ -928,17 +783,14 @@ private fun TransferActionsDialog(
     val canOpenLibrary = transfer.link?.let { link ->
         link.libraryId.isNotBlank() && (link.mediaType == "movie" || link.mediaType == "tv" || link.mediaType == "series")
     } == true
-    val actions = if (canWrite) transfer.actions else emptyList()
 
     LaunchedEffect(transfer.key) {
         firstButtonFocus.requestFocus()
     }
 
     Dialog(
-        onDismissRequest = { if (!busy) onDismiss() },
+        onDismissRequest = onDismiss,
         properties = DialogProperties(
-            dismissOnBackPress = !busy,
-            dismissOnClickOutside = !busy,
         ),
     ) {
         Column(
@@ -999,13 +851,6 @@ private fun TransferActionsDialog(
                 )
             }
 
-            if (!error.isNullOrBlank()) {
-                Text(
-                    text = error,
-                    style = ConstellarrType.Label.copy(color = ConstellarrColors.Destructive),
-                )
-            }
-
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
@@ -1016,33 +861,10 @@ private fun TransferActionsDialog(
                     TvPrimaryButton(
                         label = "Open in library",
                         icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                        enabled = !busy,
                         onClick = onOpenInLibrary,
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(firstButtonFocus),
-                    )
-                }
-
-                actions.forEach { action ->
-                    val destructive = action == TransferAction.Cancel ||
-                        action == TransferAction.Remove ||
-                        action == TransferAction.Delete
-                    val buttonModifier = if (!focusAssigned) {
-                        focusAssigned = true
-                        Modifier
-                            .fillMaxWidth()
-                            .focusRequester(firstButtonFocus)
-                    } else {
-                        Modifier.fillMaxWidth()
-                    }
-                    TvSecondaryButton(
-                        label = transferActionLabel(action),
-                        destructive = destructive,
-                        busy = busy,
-                        enabled = !busy,
-                        onClick = { onSelectAction(action) },
-                        modifier = buttonModifier,
                     )
                 }
 
@@ -1055,7 +877,6 @@ private fun TransferActionsDialog(
                 }
                 TvSecondaryButton(
                     label = "Close",
-                    enabled = !busy,
                     onClick = onDismiss,
                     modifier = closeModifier,
                 )

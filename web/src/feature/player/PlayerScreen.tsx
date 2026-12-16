@@ -697,9 +697,12 @@ function ActivePlaybackView({
     setInteractionTick((tick) => tick + 1);
   }, []);
 
+  const [delayMs, setDelayMs] = useState(0);
+  const delayRef = useRef(0);
   const refreshSubtitleOverlay = useCallback((seconds: number) => {
     const engine = engineRef.current;
     if (!engine) return;
+    if (engine.supportsSubtitleDelay) seconds -= delayRef.current / 1000;
     setActiveSubtitleText(engine.getActiveSubtitleText(seconds));
     if (subCanvasRef.current) {
       engine.renderSubtitleCanvas(subCanvasRef.current, seconds);
@@ -825,10 +828,7 @@ function ActivePlaybackView({
             positionRef.current = pos;
             setPosition(pos);
             setWaiting(false);
-            setActiveSubtitleText(engine.getActiveSubtitleText(pos));
-            if (subCanvasRef.current) {
-              engine.renderSubtitleCanvas(subCanvasRef.current, pos);
-            }
+            refreshSubtitleOverlay(pos);
           },
           onPausedChange: (isPaused) => {
             setPaused(isPaused);
@@ -886,7 +886,7 @@ function ActivePlaybackView({
       reporter.stop();
       reporterRef.current = null;
     };
-  }, [failPlayback, plan, platform, signedIn.api.fetchFn, startPosition, useTizenAvplay]);
+  }, [failPlayback, plan, platform, refreshSubtitleOverlay, signedIn.api.fetchFn, startPosition, useTizenAvplay]);
 
   // Auto-hide HUD after 4s while playing with drawers closed.
   useEffect(() => {
@@ -1280,6 +1280,12 @@ function ActivePlaybackView({
             setOpenDrawer(null);
             wakeOverlay();
           }}
+          delayMs={engineRef.current?.supportsSubtitleDelay ? delayMs : null}
+          onDelay={value => {
+            delayRef.current = Math.max(-10000, Math.min(10000, value));
+            setDelayMs(delayRef.current);
+            refreshSubtitleOverlay(positionRef.current);
+          }}
           onSelectSubtitle={(trackId) => {
             engineRef.current?.selectSubtitleTrack(trackId);
             refreshSubtitleOverlay(positionRef.current);
@@ -1355,6 +1361,8 @@ function PlayerDrawer({
   subtitleTracks,
   qualityBitrate,
   onSelectAudio,
+  delayMs,
+  onDelay,
   onSelectSubtitle,
   onSelectQuality,
   onClose,
@@ -1365,6 +1373,8 @@ function PlayerDrawer({
   subtitleTracks: SubtitleTrackInfo[];
   qualityBitrate: number | null;
   onSelectAudio: (id: string) => void;
+  delayMs: number | null;
+  onDelay: (value: number) => void;
   onSelectSubtitle: (id: string | null) => void;
   onSelectQuality: (maxBitrate: number | null) => void;
   onClose: () => void;
@@ -1393,6 +1403,13 @@ function PlayerDrawer({
       selected: !anySelected,
       onSelect: () => onSelectSubtitle(null),
     });
+    if (anySelected && delayMs !== null) {
+      options.push(
+        { key: "earlier", label: "Earlier (−250 ms)", selected: false, onSelect: () => onDelay(delayMs - 250) },
+        { key: "later", label: "Later (+250 ms)", selected: false, onSelect: () => onDelay(delayMs + 250) },
+        { key: "reset", label: "Reset delay (" + delayMs + " ms)", selected: false, onSelect: () => onDelay(0) },
+      );
+    }
     for (const track of subtitleTracks) {
       options.push({
         key: track.id,

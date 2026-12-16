@@ -390,6 +390,10 @@ export class Html5HlsEngine implements PlaybackEngine {
     }
   }
 
+  get supportsSubtitleDelay(): boolean {
+    return this.selectedSubtitleId?.startsWith("ext:") === true;
+  }
+
   getActiveSubtitleText(positionSeconds: number): string | null {
     if (this.destroyed || !this.selectedSubtitleId) return null;
 

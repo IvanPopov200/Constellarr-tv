@@ -1,20 +1,14 @@
 package app.constellarr.tv.feature.library
 
-import app.constellarr.tv.core.api.AutoSearchResult
-import app.constellarr.tv.core.api.DownloadJob
 import app.constellarr.tv.core.api.Episode
-import app.constellarr.tv.core.api.IndexerFailure
 import app.constellarr.tv.core.api.MediaFile
 import app.constellarr.tv.core.api.Movie
 import app.constellarr.tv.core.api.Series
 import app.constellarr.tv.core.api.TitleMetadata
 import app.constellarr.tv.core.api.TransferProgress
-import app.constellarr.tv.core.ui.StatusTone
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibraryFilterSortTest {
@@ -163,28 +157,5 @@ class LibraryFilterSortTest {
         )
         assertEquals("sp-1", pickNextPlayableEpisode(specialsOnly)?.id)
         assertNull(pickNextPlayableEpisode(listOf(Episode(id = "s1-1", season = 1, number = 1))))
-    }
-
-    @Test
-    fun removalMessageAndAutoSearchSummaryIncludeDetailsAndIndexerWarnings() {
-        val shared = MediaFile(rootId = "r1", path = "/tv/double.mkv", size = 2L * 1024 * 1024 * 1024)
-        val keepMsg = removalMessage("Andor", listOf(shared, shared), deleteFiles = false)
-        assertTrue(keepMsg.contains("stay on disk"))
-
-        val deleteMsg = removalMessage("Andor", listOf(shared, shared), deleteFiles = true)
-        assertTrue(deleteMsg.contains("Its file (2.0 GB)"))
-        assertTrue(deleteMsg.contains(".recycle"))
-
-        val summary = describeAutoSearchResult(
-            AutoSearchResult(
-                grabbed = 1,
-                jobs = listOf(DownloadJob(id = "j1", title = "Dune.2021.2160p")),
-                failures = listOf(IndexerFailure(indexer = "NZBGeek", error = "timeout")),
-            ),
-        )
-        assertEquals(StatusTone.Success, summary.tone)
-        assertEquals("Download started", summary.title)
-        assertNotNull(summary.warning)
-        assertTrue(summary.warning!!.contains("NZBGeek: timeout"))
     }
 }

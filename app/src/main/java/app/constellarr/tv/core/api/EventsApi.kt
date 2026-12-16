@@ -6,7 +6,6 @@ import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
-import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +52,7 @@ private val CHANGE_TOPICS = setOf(
     "music",
     "subtitles",
     "requests",
+    "recommendations",
     "alerts",
 )
 

@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,12 +21,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -65,7 +60,6 @@ import app.constellarr.tv.core.theme.ConstellarrType
 import app.constellarr.tv.core.ui.MediaKind
 import app.constellarr.tv.core.ui.StatusTone
 import app.constellarr.tv.core.ui.TvCallout
-import app.constellarr.tv.core.ui.TvConfirmDialog
 import app.constellarr.tv.core.ui.TvEmptyState
 import app.constellarr.tv.core.ui.TvErrorState
 import app.constellarr.tv.core.ui.TvFilterChip
@@ -73,6 +67,7 @@ import app.constellarr.tv.core.ui.TvGlassPill
 import app.constellarr.tv.core.ui.TvHeroBanner
 import app.constellarr.tv.core.ui.TvLoadingSkeleton
 import app.constellarr.tv.core.ui.TvPrimaryButton
+import app.constellarr.tv.core.ui.LibraryTrailer
 import app.constellarr.tv.core.ui.TvSecondaryButton
 import app.constellarr.tv.core.ui.TvStatusPill
 import app.constellarr.tv.core.ui.UNKNOWN_VALUE
@@ -82,15 +77,6 @@ import app.constellarr.tv.core.ui.formatEpisodeCode
 import app.constellarr.tv.core.ui.resolveArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-
-private sealed interface SeriesActionConfirm {
-    data class Monitor(val nextMonitored: Boolean) : SeriesActionConfirm
-    data object Refresh : SeriesActionConfirm
-    data class AutoSearchSeason(val season: Int, val hasFiles: Boolean) : SeriesActionConfirm
-    data class AutoSearchSeries(val hasFiles: Boolean) : SeriesActionConfirm
-    data class AutoSearchEpisode(val episode: Episode) : SeriesActionConfirm
-    data class Remove(val deleteFiles: Boolean) : SeriesActionConfirm
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -114,11 +100,7 @@ fun SeriesDetailScreen(
     var loadError by remember(seriesId, signedIn.connection) { mutableStateOf<String?>(null) }
     var selectedSeason by rememberSaveable(seriesId) { mutableStateOf<Int?>(null) }
 
-    var pendingConfirm by remember(seriesId) { mutableStateOf<SeriesActionConfirm?>(null) }
-    var confirmBusy by remember(seriesId) { mutableStateOf(false) }
-    var confirmError by remember(seriesId) { mutableStateOf<String?>(null) }
-    var autoSearchFeedback by remember(seriesId) { mutableStateOf<AutoSearchSummary?>(null) }
-    var actionNotice by remember(seriesId) { mutableStateOf<Pair<String, StatusTone>?>(null) }
+    var choosing by remember(seriesId, signedIn.connection) { mutableStateOf<TvTarget?>(null) }
 
     suspend fun loadSeries(silent: Boolean) {
         if (!canReadLibrary) return
@@ -256,9 +238,6 @@ fun SeriesDetailScreen(
     val activeSeasonGroup = remember(seasons, activeSeasonNumber) {
         seasons.firstOrNull { it.season == activeSeasonNumber }
     }
-    val allUsableFiles = remember(currentSeries.episodes) {
-        currentSeries.episodes.flatMap { usableFiles(it.files) }
-    }
     val nextPlayable = remember(currentSeries.episodes) {
         pickNextPlayableEpisode(currentSeries.episodes)
     }
@@ -273,75 +252,6 @@ fun SeriesDetailScreen(
         "${currentSeries.downloaded} of ${currentSeries.total} episodes",
         currentSeries.metadata.certification.takeIf { it.isNotBlank() },
     ).joinToString(" · ")
-
-    fun executeConfirm(action: SeriesActionConfirm) {
-        scope.launch {
-            confirmBusy = true
-            confirmError = null
-            try {
-                when (action) {
-                    is SeriesActionConfirm.Monitor -> {
-                        val updated = TvApi.setMonitored(signedIn.api, currentSeries.id, action.nextMonitored)
-                        series = updated
-                        actionNotice = (if (action.nextMonitored) "Monitoring enabled." else "Monitoring disabled.") to StatusTone.Success
-                        pendingConfirm = null
-                    }
-
-                    SeriesActionConfirm.Refresh -> {
-                        val updated = TvApi.refreshSeries(signedIn.api, currentSeries.id)
-                        series = updated
-                        actionNotice = "Metadata and episodes refreshed." to StatusTone.Success
-                        pendingConfirm = null
-                    }
-
-                    is SeriesActionConfirm.AutoSearchSeason -> {
-                        val result = TvApi.autoSearch(
-                            signedIn.api,
-                            currentSeries.id,
-                            TvTarget(season = action.season, episode = 0),
-                        )
-                        autoSearchFeedback = describeAutoSearchResult(result)
-                        pendingConfirm = null
-                        loadSeries(silent = true)
-                    }
-
-                    is SeriesActionConfirm.AutoSearchSeries -> {
-                        val result = TvApi.autoSearch(
-                            signedIn.api,
-                            currentSeries.id,
-                            TvTarget(season = -1, episode = 0),
-                        )
-                        autoSearchFeedback = describeAutoSearchResult(result)
-                        pendingConfirm = null
-                        loadSeries(silent = true)
-                    }
-
-                    is SeriesActionConfirm.AutoSearchEpisode -> {
-                        val result = TvApi.autoSearch(
-                            signedIn.api,
-                            currentSeries.id,
-                            TvTarget(season = action.episode.season, episode = action.episode.number),
-                        )
-                        autoSearchFeedback = describeAutoSearchResult(result)
-                        pendingConfirm = null
-                        loadSeries(silent = true)
-                    }
-
-                    is SeriesActionConfirm.Remove -> {
-                        TvApi.deleteSeries(signedIn.api, currentSeries.id, action.deleteFiles)
-                        pendingConfirm = null
-                        onBack()
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                confirmError = describeApiError(e)
-            } finally {
-                confirmBusy = false
-            }
-        }
-    }
 
     LazyColumn(
         modifier = Modifier
@@ -374,118 +284,19 @@ fun SeriesDetailScreen(
                         }
 
                         canWriteLibrary -> TvPrimaryButton(
-                            label = "Auto-search series",
+                            label = "Choose series release",
                             icon = Icons.Rounded.Search,
-                            onClick = {
-                                confirmError = null
-                                pendingConfirm = SeriesActionConfirm.AutoSearchSeries(allUsableFiles.isNotEmpty())
-                            },
+                            onClick = { choosing = TvTarget(-1, 0) },
                         )
                     }
                 },
                 secondaryAction = {
-                    TvSecondaryButton(
-                        label = "Back",
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        onClick = onBack,
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm)) {
+                        TvSecondaryButton("Back", onBack, icon = Icons.AutoMirrored.Rounded.ArrowBack)
+                        LibraryTrailer(signedIn.api, "tv", currentSeries.metadata.imdbId)
+                    }
                 },
             )
-        }
-
-        if (canWriteLibrary) {
-            item(key = "series-actions") {
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = ConstellarrSpace.OverscanHorizontal),
-                    horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-                    verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-                ) {
-                    TvSecondaryButton(
-                        label = if (currentSeries.monitored) "Monitored" else "Unmonitored",
-                        icon = if (currentSeries.monitored) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                        onClick = {
-                            confirmError = null
-                            pendingConfirm = SeriesActionConfirm.Monitor(!currentSeries.monitored)
-                        },
-                    )
-                    if (activeSeasonGroup != null) {
-                        val seasonHasFiles = activeSeasonGroup.episodes.any { usableFiles(it.files).isNotEmpty() }
-                        TvSecondaryButton(
-                            label = "Auto-search ${seasonLabel(activeSeasonGroup.season)}",
-                            icon = Icons.Rounded.Search,
-                            onClick = {
-                                confirmError = null
-                                pendingConfirm = SeriesActionConfirm.AutoSearchSeason(
-                                    season = activeSeasonGroup.season,
-                                    hasFiles = seasonHasFiles,
-                                )
-                            },
-                        )
-                    }
-                    TvSecondaryButton(
-                        label = "Refresh metadata",
-                        icon = Icons.Rounded.Refresh,
-                        onClick = {
-                            confirmError = null
-                            pendingConfirm = SeriesActionConfirm.Refresh
-                        },
-                    )
-                    TvSecondaryButton(
-                        label = "Remove",
-                        icon = Icons.Rounded.Delete,
-                        destructive = true,
-                        onClick = {
-                            confirmError = null
-                            pendingConfirm = SeriesActionConfirm.Remove(deleteFiles = false)
-                        },
-                    )
-                    if (allUsableFiles.isNotEmpty()) {
-                        TvSecondaryButton(
-                            label = "Remove & delete files",
-                            icon = Icons.Rounded.Delete,
-                            destructive = true,
-                            onClick = {
-                                confirmError = null
-                                pendingConfirm = SeriesActionConfirm.Remove(deleteFiles = true)
-                            },
-                        )
-                    }
-                }
-            }
-        }
-
-        autoSearchFeedback?.let { feedback ->
-            item(key = "series-autosearch-feedback") {
-                Column(
-                    modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
-                    verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-                ) {
-                    TvCallout(
-                        title = feedback.title,
-                        message = feedback.message,
-                        tone = feedback.tone,
-                    )
-                    if (!feedback.warning.isNullOrBlank()) {
-                        TvCallout(
-                            title = "Indexer warning",
-                            message = feedback.warning,
-                            tone = StatusTone.Signal,
-                        )
-                    }
-                }
-            }
-        }
-
-        actionNotice?.let { (message, tone) ->
-            item(key = "series-action-notice") {
-                TvCallout(
-                    title = message,
-                    tone = tone,
-                    modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
-                )
-            }
         }
 
         if (currentSeries.error.isNotBlank()) {
@@ -522,29 +333,44 @@ fun SeriesDetailScreen(
                                 onClick = { selectedSeason = group.season },
                             )
                         }
+                        if (canWriteLibrary) {
+                            item {
+                                TvSecondaryButton("Series releases", { choosing = TvTarget(-1, 0) })
+                            }
+                        }
                     }
                 }
             }
 
             if (activeSeasonGroup != null) {
+                if (canWriteLibrary) {
+                    item {
+                        TvSecondaryButton("Choose release for ${seasonLabel(activeSeasonGroup.season)}",
+                            { choosing = TvTarget(activeSeasonGroup.season, 0) },
+                            modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal))
+                    }
+                }
                 items(activeSeasonGroup.episodes, key = { "ep:${it.id}" }) { episode ->
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier
+                        .padding(horizontal = ConstellarrSpace.OverscanHorizontal)) {
                     EpisodeRowItem(
                         episode = episode,
                         canWriteLibrary = canWriteLibrary,
                         onPlay = { onPlay(PlaybackTarget.Episode(currentSeries.id, episode.id)) },
-                        onAutoSearch = {
-                            confirmError = null
-                            pendingConfirm = SeriesActionConfirm.AutoSearchEpisode(episode)
-                        },
-                        modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
+                        onChoose = { choosing = TvTarget(episode.season, episode.number) },
+                        modifier = Modifier.weight(1f),
                     )
+                    if (canWriteLibrary && usableFiles(episode.files).isNotEmpty()) {
+                        TvSecondaryButton("Releases", { choosing = TvTarget(episode.season, episode.number) })
+                    }
+                    }
                 }
             }
         } else {
             item(key = "series-no-episodes") {
                 TvEmptyState(
                     title = "No episodes listed yet",
-                    message = "Refresh metadata to fetch the episode list for this series.",
+                    message = "Episodes appear once the server loads this series.",
                     modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
                 )
             }
@@ -558,65 +384,13 @@ fun SeriesDetailScreen(
         }
     }
 
-    pendingConfirm?.let { action ->
-        val dialogSpec = when (action) {
-            is SeriesActionConfirm.Monitor -> Triple(
-                if (action.nextMonitored) "Monitor $title?" else "Stop monitoring $title?",
-                seriesMonitorConfirmMessage(currentSeries, action.nextMonitored),
-                if (action.nextMonitored) "Monitor" else "Unmonitor",
-            )
-
-            SeriesActionConfirm.Refresh -> Triple(
-                "Refresh $title?",
-                seriesRefreshConfirmMessage(currentSeries),
-                "Refresh",
-            )
-
-            is SeriesActionConfirm.AutoSearchSeason -> {
-                val label = "$title · ${seasonLabel(action.season)}"
-                Triple(
-                    "Search automatically for ${seasonLabel(action.season)}?",
-                    autoSearchWarning(label, AutoSearchKind.Season, action.hasFiles),
-                    "Search & download",
-                )
-            }
-
-            is SeriesActionConfirm.AutoSearchSeries -> Triple(
-                "Search automatically for $title?",
-                autoSearchWarning(title, AutoSearchKind.Series, action.hasFiles),
-                "Search & download",
-            )
-
-            is SeriesActionConfirm.AutoSearchEpisode -> {
-                val code = formatEpisodeCode(action.episode.season, action.episode.number)
-                val epLabel = "$title $code"
-                Triple(
-                    "Auto-search $code?",
-                    autoSearchWarning(epLabel, AutoSearchKind.Episode, usableFiles(action.episode.files).isNotEmpty()),
-                    "Search & download",
-                )
-            }
-
-            is SeriesActionConfirm.Remove -> Triple(
-                "Remove $title?",
-                removalMessage(title, allUsableFiles, action.deleteFiles, "their subtitles and .nfo metadata files"),
-                if (action.deleteFiles) "Remove & delete" else "Remove",
-            )
+    if (canWriteLibrary) choosing?.let { target ->
+        val label = when {
+            target.episode > 0 -> "$title · ${formatEpisodeCode(target.season, target.episode)}"
+            target.season >= 0 -> "$title · ${seasonLabel(target.season)}"
+            else -> title
         }
-        val destructive = action is SeriesActionConfirm.Remove
-        TvConfirmDialog(
-            title = dialogSpec.first,
-            message = dialogSpec.second,
-            confirmLabel = dialogSpec.third,
-            destructive = destructive,
-            busy = confirmBusy,
-            error = confirmError,
-            onConfirm = { executeConfirm(action) },
-            onDismiss = {
-                pendingConfirm = null
-                confirmError = null
-            },
-        )
+        ReleasePicker(signedIn.api, seriesId, label, target) { choosing = null }
     }
 }
 
@@ -625,7 +399,7 @@ private fun EpisodeRowItem(
     episode: Episode,
     canWriteLibrary: Boolean,
     onPlay: () -> Unit,
-    onAutoSearch: () -> Unit,
+    onChoose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val file = remember(episode.files) { bestFile(episode.files) }
@@ -641,7 +415,7 @@ private fun EpisodeRowItem(
         onClick = {
             when {
                 file != null -> onPlay()
-                canWriteLibrary -> onAutoSearch()
+                canWriteLibrary -> onChoose()
             }
         },
         enabled = interactive,
@@ -736,7 +510,7 @@ private fun EpisodeRowItem(
                     ) {
                         Icon(
                             imageVector = if (file != null) Icons.Rounded.PlayArrow else Icons.Rounded.Search,
-                            contentDescription = if (file != null) "Play episode" else "Auto-search episode",
+                            contentDescription = if (file != null) "Play episode" else "Choose episode release",
                             tint = if (file != null) ConstellarrColors.PrimaryForeground else ConstellarrColors.Foreground,
                             modifier = Modifier.size(18.dp),
                         )

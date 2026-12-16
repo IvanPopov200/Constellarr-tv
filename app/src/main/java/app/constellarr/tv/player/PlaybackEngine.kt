@@ -28,6 +28,7 @@ interface PlaybackEngineHandle {
     fun pause()
     fun selectAudioTrack(trackId: String)
     fun selectSubtitleTrack(trackId: String?)
+    fun setSubtitleDelay(milliseconds: Int): Boolean
     fun setRate(rate: Float)
     fun setFit(fit: PlaybackFit)
     fun release()

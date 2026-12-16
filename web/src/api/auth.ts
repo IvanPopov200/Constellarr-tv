@@ -30,6 +30,7 @@ export interface AuthUser {
   createdAt: string;
   lastLoginAt?: string | null;
   jellyfinId: string;
+  jellyfinRemoved?: boolean;
   hasPassword: boolean;
 }
 

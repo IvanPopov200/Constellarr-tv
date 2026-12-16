@@ -139,6 +139,9 @@ fun VlcEngineView(
                 session.mediaPlayer.setSpuTrack(trackId?.toIntOrNull() ?: DISABLED_TRACK_ID)
             }
 
+            override fun setSubtitleDelay(milliseconds: Int): Boolean =
+                !session.released.get() && session.mediaPlayer.setSpuDelay(milliseconds * 1_000L)
+
             override fun setRate(rate: Float) {
                 if (session.released.get()) return
                 session.mediaPlayer.rate = rate.coerceIn(0.25f, 4f)

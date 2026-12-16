@@ -3,6 +3,8 @@ package app.constellarr.tv.feature.explore
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,7 +53,8 @@ import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Glow
 import androidx.tv.material3.Surface
-import app.constellarr.tv.core.api.ApproveInput
+import app.constellarr.tv.core.api.ApiClient
+import app.constellarr.tv.core.api.ApiError
 import app.constellarr.tv.core.api.DiscoveryApi
 import app.constellarr.tv.core.api.MediaRequest
 import app.constellarr.tv.core.api.Permissions
@@ -81,7 +84,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private sealed interface RequestPendingConfirm {
-    data class Approve(val request: MediaRequest) : RequestPendingConfirm
+    data class Approve(val request: MediaRequest, val manual: Boolean) : RequestPendingConfirm
     data class Cancel(val request: MediaRequest) : RequestPendingConfirm
 }
 
@@ -132,6 +135,7 @@ fun RequestsScreen(
 
     var activeRequest by remember { mutableStateOf<MediaRequest?>(null) }
     var pendingConfirm by remember { mutableStateOf<RequestPendingConfirm?>(null) }
+    var approvalNotice by remember { mutableStateOf<String?>(null) }
     var sheetBusy by remember { mutableStateOf(false) }
     var sheetError by remember { mutableStateOf<String?>(null) }
 
@@ -214,6 +218,9 @@ fun RequestsScreen(
             }
         }
 
+        approvalNotice?.let { notice ->
+            item(key = "approval-notice") { Text(notice, style = ConstellarrType.Body) }
+        }
         item(key = "requests-filters") {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
@@ -291,6 +298,7 @@ fun RequestsScreen(
         if (pendingConfirm == null) {
             RequestActionDialog(
                 request = selected,
+                client = signedIn.api,
                 canApprove = canApprove,
                 currentUserId = currentUserId,
                 busy = sheetBusy,
@@ -334,9 +342,10 @@ fun RequestsScreen(
                         }
                     }
                 },
-                onRequestApprove = {
+                allowManual = signedIn.hasPermission(Permissions.LIBRARY_WRITE) && signedIn.hasPermission(Permissions.LIBRARY_READ),
+                onRequestApprove = { manual ->
                     sheetError = null
-                    pendingConfirm = RequestPendingConfirm.Approve(selected)
+                    pendingConfirm = RequestPendingConfirm.Approve(selected, manual)
                 },
                 onDecline = { reason ->
                     if (sheetBusy) return@RequestActionDialog
@@ -368,8 +377,9 @@ fun RequestsScreen(
         is RequestPendingConfirm.Approve -> {
             val req = confirm.request
             TvConfirmDialog(
-                title = "Approve ${req.title}?",
-                message = "${req.title} will be added to the library with the server's default profile and folder, and Constellarr will search for it.",
+                title = "Approve ${req.title}${req.seasonSuffix()}?",
+                message = if (confirm.manual) "Approve with server defaults and leave release selection to you. No automatic download."
+                    else "Approve with server defaults. Constellarr will search and may start downloading.",
                 confirmLabel = "Approve",
                 busy = sheetBusy,
                 error = sheetError,
@@ -383,12 +393,20 @@ fun RequestsScreen(
                     sheetError = null
                     scope.launch {
                         try {
-                            RequestsApi.approveRequest(
+                            val approved = RequestsApi.approveRequest(
                                 client = signedIn.api,
-                                id = req.id,
-                                input = ApproveInput(),
-                                described = req.delivery.approval,
+                                described = req,
+                                manual = confirm.manual,
                             )
+                            val deferred = approved.deferredSeasons
+                            approvalNotice = if (deferred.isEmpty()) null else
+                                "Approved ${approved.title}. Waiting for season information: ${deferred.joinToString()}."
+                            if (confirm.manual && deferred.isEmpty() && signedIn.hasPermission(Permissions.LIBRARY_READ) &&
+                                approved.libraryId.isNotBlank()
+                            ) {
+                                if (approved.mediaType == "movie") onOpenMovie(approved.libraryId)
+                                else onOpenSeries(approved.libraryId)
+                            }
                             pendingConfirm = null
                             activeRequest = null
                             reloadTick++
@@ -396,6 +414,7 @@ fun RequestsScreen(
                             throw e
                         } catch (e: Throwable) {
                             sheetError = describeApiError(e)
+                            if (e is ApiError && e.status == 409) reloadTick++
                         } finally {
                             sheetBusy = false
                         }
@@ -431,6 +450,7 @@ fun RequestsScreen(
                             throw e
                         } catch (e: Throwable) {
                             sheetError = describeApiError(e)
+                            if (e is ApiError && e.status == 409) reloadTick++
                         } finally {
                             sheetBusy = false
                         }
@@ -456,7 +476,7 @@ private fun RequestListItem(
     val state = resolveRequestState(request, canApprove = canApprove)
     val titleText = if (request.year > 0) "${request.title} (${request.year})" else request.title
     val metaParts = buildList {
-        add(if (request.mediaType == "tv") "Series" else "Movie")
+        add(request.mediaLabel())
         if (canApprove) {
             add("Requested by ${requesterDisplayName(request, currentUserId)}")
         }
@@ -550,6 +570,7 @@ private fun RequestListItem(
 
 @Composable
 private fun RequestActionDialog(
+    client: ApiClient,
     request: MediaRequest,
     canApprove: Boolean,
     currentUserId: String?,
@@ -558,7 +579,8 @@ private fun RequestActionDialog(
     onDismiss: () -> Unit,
     onOpenInLibrary: () -> Unit,
     onOpenTitlePage: () -> Unit,
-    onRequestApprove: () -> Unit,
+    allowManual: Boolean,
+    onRequestApprove: (Boolean) -> Unit,
     onDecline: (String) -> Unit,
     onRequestCancel: () -> Unit,
 ) {
@@ -573,6 +595,21 @@ private fun RequestActionDialog(
         request.providerId.isNotBlank() &&
         (request.mediaType == "movie" || request.mediaType == "tv")
     val showApprove = canApprove && (request.status == "pending" || request.status == "approving")
+    val savedManual = request.delivery.approval?.manual == true
+    var history by remember(request.id) { mutableStateOf("") }
+    LaunchedEffect(client, request.id, request.updatedAt) {
+        history = try {
+            val detail = RequestsApi.getRequest(client, request.id)
+            detail.events.sortedByDescending { it.createdAt }.take(3).joinToString("\n") {
+                listOf(it.actorName, it.action.replace('_', ' '), it.message, formatRelativeOrDate(it.createdAt))
+                    .filter(String::isNotBlank).joinToString(" · ")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            "Request history is unavailable."
+        }
+    }
     val showDecline = canApprove && request.status == "pending"
     val showCancel = !currentUserId.isNullOrBlank() &&
         request.userId == currentUserId &&
@@ -592,6 +629,7 @@ private fun RequestActionDialog(
         Column(
             modifier = Modifier
                 .widthIn(min = 420.dp, max = 560.dp)
+                .verticalScroll(rememberScrollState())
                 .clip(dialogShape)
                 .background(ConstellarrColors.Raised)
                 .border(1.dp, ConstellarrColors.BorderStrong, dialogShape)
@@ -614,7 +652,7 @@ private fun RequestActionDialog(
             }
 
             val meta = buildList {
-                add(if (request.mediaType == "tv") "TV Series" else "Movie")
+                add(request.mediaLabel())
                 if (canApprove) add("Requested by ${requesterDisplayName(request, currentUserId)}")
                 val rel = formatRelativeOrDate(request.createdAt)
                 if (rel != "—") add(rel)
@@ -631,6 +669,8 @@ private fun RequestActionDialog(
                 )
             }
 
+            if (request.message.isNotBlank()) Text(request.message, style = ConstellarrType.Body, maxLines = 3)
+            if (history.isNotBlank()) Text(history, style = ConstellarrType.Label, maxLines = 5)
             if (!error.isNullOrBlank()) {
                 Text(
                     text = error,
@@ -649,7 +689,7 @@ private fun RequestActionDialog(
                     singleLine = true,
                     label = {
                         Text(
-                            text = "Reason for declining (optional)",
+                            text = "Reason for declining (required)",
                             style = ConstellarrType.Caption.copy(color = ConstellarrColors.MutedForeground),
                         )
                     },
@@ -679,7 +719,7 @@ private fun RequestActionDialog(
                         icon = Icons.Rounded.Close,
                         destructive = true,
                         busy = busy,
-                        enabled = !busy,
+                        enabled = !busy && declineReason.isNotBlank(),
                         onClick = { onDecline(declineReason) },
                     )
                 }
@@ -717,14 +757,22 @@ private fun RequestActionDialog(
 
                     if (showApprove) {
                         TvPrimaryButton(
-                            label = "Approve",
+                            label = if (savedManual) "Resume manual approval" else "Approve",
                             icon = Icons.Rounded.Check,
                             enabled = !busy,
-                            onClick = onRequestApprove,
+                            onClick = { onRequestApprove(savedManual) },
                             modifier = nextFocusModifier().fillMaxWidth(),
                         )
                     }
 
+                    if (showApprove && request.status == "pending" && !savedManual && allowManual && request.mediaType in listOf("movie", "tv")) {
+                        TvSecondaryButton(
+                            label = "Approve and choose release",
+                            enabled = !busy,
+                            onClick = { onRequestApprove(true) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     if (showDecline) {
                         TvSecondaryButton(
                             label = "Decline",
@@ -757,4 +805,16 @@ private fun RequestActionDialog(
             }
         }
     }
+}
+
+internal fun MediaRequest.seasonSuffix() = when {
+    mediaType != "tv" -> ""
+    seasons.isEmpty() -> " · All seasons"
+    else -> " · Seasons ${seasons.joinToString()}"
+}
+
+private fun MediaRequest.mediaLabel() = when (mediaType) {
+    "tv" -> "Series" + seasonSuffix()
+    "music" -> "Music"
+    else -> "Movie"
 }

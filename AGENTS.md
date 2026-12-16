@@ -12,7 +12,9 @@ request titles, review and approve requests, and monitor activity. All
 configuration and maintenance belong exclusively in the main Constellarr web
 app, even for administrators. This includes all Constellarr Cloud settings
 and individual personalization choices. Companions can show recommendations
-already enabled in the main app.
+already enabled in the main app. The one acquisition exception is choosing a
+release manually. Authorized viewers can search, review and confirm a specific
+release using the server's existing configuration.
 
 Playback uses libVLC behind a `PlaybackEngine` seam and plays the original file
 from Jellyfin whenever the device can decode it. Server transcoding is an
@@ -56,8 +58,7 @@ docs/              lasting documentation (ARCHITECTURE.md, PLAYER.md, DEVICES.md
   or pass them in navigation routes.
 - Render explicit loading, empty, offline, forbidden, and error states. Never
   show placeholder or invented data.
-- Consequential writes (starting downloads, adding/requesting titles, cancelling
-  or removing transfers) confirm first and say what they will do.
+- Confirm manual downloads, requests and approval decisions before submitting them.
 
 ## Public repository rules
 

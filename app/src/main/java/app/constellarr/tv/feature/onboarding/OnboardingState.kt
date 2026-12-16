@@ -15,17 +15,14 @@ enum class ConnectMethod(
     val secretName: String,
 ) {
     Code(label = "Pairing code", submitLabel = "Pair this TV", secretName = "pairing code"),
-    Local(label = "Password", submitLabel = "Sign in", secretName = "password"),
-    Jellyfin(label = "Jellyfin", submitLabel = "Sign in", secretName = "password"),
+    Local(label = "Account", submitLabel = "Sign in", secretName = "password"),
+    Jellyfin(label = "Account", submitLabel = "Sign in", secretName = "password"),
     Token(label = "Token", submitLabel = "Connect", secretName = "token"),
 }
 
 fun availableConnectMethods(jellyfinEnabled: Boolean): List<ConnectMethod> = buildList {
     add(ConnectMethod.Code)
-    add(ConnectMethod.Local)
-    if (jellyfinEnabled) {
-        add(ConnectMethod.Jellyfin)
-    }
+    add(if (jellyfinEnabled) ConnectMethod.Jellyfin else ConnectMethod.Local)
     add(ConnectMethod.Token)
 }
 
@@ -42,7 +39,8 @@ fun isConnectFormReady(
     token: String,
 ): Boolean = when (method) {
     ConnectMethod.Code -> normalizePairingCode(code).isNotEmpty()
-    ConnectMethod.Local, ConnectMethod.Jellyfin -> username.isNotBlank() && password.isNotEmpty()
+    ConnectMethod.Local -> username.isNotBlank() && password.isNotEmpty()
+    ConnectMethod.Jellyfin -> username.isNotBlank()
     ConnectMethod.Token -> token.isNotBlank()
 }
 

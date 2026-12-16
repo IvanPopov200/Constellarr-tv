@@ -7,6 +7,7 @@ import {
   type ExploreCard,
   type ExploreResponse,
   type ExploreRow,
+  type Tailored,
   type ServerEvent,
   type StatusModel,
 } from "../../api";
@@ -29,7 +30,7 @@ const KIND_FILTERS: ReadonlyArray<{ id: ExploreKindFilter; label: string }> = [
   { id: "tv", label: "TV Series" },
 ];
 
-const EXPLORE_TOPICS = new Set(["movies", "tv", "requests"]);
+const EXPLORE_TOPICS = new Set(["movies", "tv", "requests", "recommendations"]);
 const POLL_INTERVAL_MS = 30_000;
 
 function hasPermission(signedIn: SignedInSession, permission: string): boolean {
@@ -108,18 +109,46 @@ function exploreCardStatus(card: ExploreCard): StatusModel | null {
   return null;
 }
 
-function filterRows(rows: ExploreRow[], filter: ExploreKindFilter): ExploreRow[] {
-  if (filter === "all") {
-    return rows.filter((row) => row.cards.length > 0);
-  }
-  const out: ExploreRow[] = [];
-  for (const row of rows) {
-    const cards = row.cards.filter((card) => card.mediaType === filter);
-    if (cards.length > 0) {
-      out.push({ ...row, cards });
+function curateRows(rows: ExploreRow[], tailored: Tailored | null): ExploreRow[] {
+  const week = rows.find(row => row.id === "trending-week")?.cards ?? [];
+  const day = rows.find(row => row.id === "trending-day");
+  const picks: ExploreCard[] = [];
+  if (tailored?.aiConfigured) {
+    for (const item of tailored.recommendation?.candidates ?? []) {
+      if (!item.verified || item.accepted || item.dismissed || !item.tmdbId ||
+          !["movie", "tv"].includes(item.mediaType)) continue;
+      if (picks.some(p => p.mediaType === item.mediaType && p.tmdbId === item.tmdbId)) continue;
+      picks.push({ ...item, tmdbId: item.tmdbId, overview: item.reason,
+        rating: item.rating ?? 0, backdrop: item.backdrop ?? "" });
     }
   }
-  return out;
+  const featured = new Set(pickFeaturedCards(rows).map(cardKey));
+  const gems = distinctCards(rows)
+    .filter(card => card.rating >= 7.5 && !card.libraryId && !featured.has(cardKey(card)))
+    .sort((a, b) => b.rating - a.rating).slice(0, 16);
+  return [
+    { id: "trending-week", title: "Top 10 this week", cards: week.slice(0, 10) },
+    { id: "for-you", title: "Picked for you", cards: picks },
+    ...(day ? [day] : []),
+    { id: "gems", title: "Hidden gems", cards: gems },
+    ...rows.filter(row => !["trending-day", "trending-week"].includes(row.id)).map(row => {
+      if (row.id === "popular-movies") return { ...row, title: "Featured movies" };
+      if (row.id === "popular-tv") return { ...row, title: "Featured series" };
+      return row;
+    }),
+  ].filter(row => row.cards.length > 0);
+}
+
+function cardKey(card: ExploreCard) {
+  return card.mediaType + "-" + card.tmdbId;
+}
+
+function distinctCards(rows: ExploreRow[]) {
+  const cards = new Map<string, ExploreCard>();
+  for (const row of rows) {
+    for (const card of row.cards) if (!cards.has(cardKey(card))) cards.set(cardKey(card), card);
+  }
+  return Array.from(cards.values());
 }
 
 function pickFeaturedCards(rows: ExploreRow[], maxCount = 5): ExploreCard[] {
@@ -131,7 +160,7 @@ function pickFeaturedCards(rows: ExploreRow[], maxCount = 5): ExploreCard[] {
       const key = `${card.mediaType}-${card.tmdbId}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      if (card.backdrop.trim().length > 0) {
+      if (card.backdrop?.trim().length > 0) {
         withBackdrop.push(card);
         if (withBackdrop.length >= maxCount) return withBackdrop;
       } else {
@@ -165,7 +194,16 @@ function FilterChip({
   );
 }
 
+export interface ExplorePosition {
+  filter: ExploreKindFilter;
+  genre: string;
+  query: string;
+  heroIndex: number;
+  posterKey?: string;
+}
+
 export function ExploreScreen(props: {
+  position: { current: ExplorePosition | null };
   signedIn: Extract<SessionState, { status: "signedIn" }>;
   session: SessionManager;
   onOpenMovie: (id: string) => void;
@@ -177,24 +215,72 @@ export function ExploreScreen(props: {
     props;
 
   const allowed = canAccessExplore(signedIn);
+  const canPersonalize = hasPermission(signedIn, Permissions.LIBRARY_READ);
   const canReadRequests =
     signedIn.user === null ||
     hasPermission(signedIn, Permissions.REQUESTS_READ) ||
     session.can(Permissions.REQUESTS_READ);
 
+  const [saved] = useState(() => props.position.current);
   const region = useMemo(() => DiscoveryApi.deviceRegion(), []);
   const [data, setData] = useState<ExploreResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
   const [reloadTick, setReloadTick] = useState(0);
-  const [filter, setFilter] = useState<ExploreKindFilter>("all");
-  const [heroIndex, setHeroIndex] = useState(0);
+  const [filter, setFilter] = useState<ExploreKindFilter>(saved?.filter ?? "all");
+  const [heroIndex, setHeroIndex] = useState(saved?.heroIndex ?? 0);
   const [sseConnected, setSseConnected] = useState(session.sseConnected);
   const hasDataRef = useRef(false);
+  const [genre, setGenre] = useState(saved?.genre ?? "");
+  const [query, setQuery] = useState(saved?.query ?? "");
+  const term = query.trim();
+  const [results, setResults] = useState<ExploreCard[] | null>(null);
+  const [searchError, setSearchError] = useState("");
+  const [tailored, setTailored] = useState<Tailored | null>(null);
+  const pointer = usePointerFocusHandlers();
+
+  useEffect(() => {
+    setResults(null);
+    setSearchError("");
+    if (!allowed || !term) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void DiscoveryApi.search(signedIn.api, term, controller.signal).then(cards => {
+        if (!controller.signal.aborted) setResults(cards);
+      }, err => {
+        if (!controller.signal.aborted) setSearchError(describeError(err));
+      });
+    }, 350);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [allowed, signedIn.api, term]);
+
+  useEffect(() => {
+    if (!allowed || !canPersonalize) {
+      setTailored(null);
+      return;
+    }
+    const controller = new AbortController();
+    let timer: number | undefined;
+    async function refresh(attempt = 0) {
+      try {
+        const response = await DiscoveryApi.tailored(signedIn.api, controller.signal);
+        if (controller.signal.aborted) return;
+        setTailored(response);
+        if (response.refreshing && attempt < 19) {
+          timer = window.setTimeout(() => void refresh(attempt + 1), 5000);
+        }
+      } catch {
+        if (!controller.signal.aborted) setTailored(null);
+      }
+    }
+    void refresh();
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [allowed, canPersonalize, signedIn.api, reloadTick]);
 
   useEffect(() => {
     hasDataRef.current = false;
     setData(null);
+    setTailored(null);
     setError(null);
     setLoading(true);
   }, [signedIn.connection.serverUrl, signedIn.connection.token]);
@@ -258,7 +344,8 @@ export function ExploreScreen(props: {
     return () => window.clearInterval(id);
   }, [allowed, sseConnected]);
 
-  const openCard = (card: ExploreCard) => {
+  const openCard = (card: ExploreCard, posterKey?: string) => {
+    props.position.current = { filter, genre, query, heroIndex, posterKey };
     const libraryId = card.libraryId?.trim();
     if (libraryId) {
       if (card.mediaType === "movie") {
@@ -271,11 +358,35 @@ export function ExploreScreen(props: {
     }
   };
 
-  const allRows = useMemo(() => data?.rows ?? [], [data]);
-  const filteredRows = useMemo(() => filterRows(allRows, filter), [allRows, filter]);
-  const featured = useMemo(() => pickFeaturedCards(filteredRows, 5), [filteredRows]);
+  const allRows = useMemo(() => term
+    ? [{ id: "search", title: "Search results", cards: results ?? [] }]
+    : data?.rows ?? [], [data, term, results]);
+  const cards = useMemo(() => distinctCards(allRows), [allRows]);
+  const genres = useMemo(() => {
+    const names = new Set<string>();
+    for (const card of cards) for (const name of card.genres ?? []) if (name) names.add(name);
+    return Array.from(names).sort();
+  }, [cards]);
+  const browsing = !term && filter === "all" && !genre;
+  const filteredRows = useMemo(() => {
+    if (browsing) return curateRows(allRows, tailored);
+    const matches = cards.filter(card => (filter === "all" || card.mediaType === filter)
+      && (!genre || card.genres?.includes(genre)));
+    return matches.length ? [{ id: "filtered", title: term ? "Search results" : genre || "Matches", cards: matches }] : [];
+  }, [allRows, browsing, cards, filter, genre, tailored, term]);
+  const featured = useMemo(() => browsing ? pickFeaturedCards(allRows) : [], [allRows, browsing]);
   const safeHeroIndex = featured.length > 0 ? heroIndex % featured.length : 0;
   const activeHero = featured[safeHeroIndex] ?? null;
+
+  const restored = useRef(false);
+  useEffect(() => {
+    if (restored.current || !saved?.posterKey || !data || (term && !results)) return;
+    const target = Array.from(document.querySelectorAll<HTMLElement>("[data-explore-key]"))
+      .find(node => node.dataset.exploreKey === saved.posterKey);
+    if (!target) return;
+    restored.current = true;
+    target.focus();
+  }, [saved, data, term, results, filteredRows]);
 
   const isForbidden =
     !allowed || (data === null && error instanceof ApiError && error.kind === "Forbidden");
@@ -418,24 +529,38 @@ export function ExploreScreen(props: {
         ))}
       </div>
 
-      {allRows.length === 0 ? (
+      <div className="tv-chip-row">
+        <input type="search" className="tv-input" style={{ maxWidth: 480 }} aria-label="Search Explore" placeholder="Search Explore"
+          data-focusable="true" value={query} {...pointer}
+          onChange={event => { setQuery(event.target.value); setGenre(""); }} />
+      </div>
+      {(genres.length > 0 || genre) && <div className="tv-chip-row">
+        {["", ...genres].map(name => (
+          <FilterChip key={name} label={name || "All genres"} active={genre === name} onClick={() => setGenre(name)} />
+        ))}
+      </div>}
+      {term && results === null ? (
+        <TvStatePanel tone={searchError ? "error" : "loading"} title={searchError || "Searching…"} />
+      ) : allRows.length === 0 && filteredRows.length === 0 ? (
         <TvStatePanel
           title="Nothing to explore yet"
           message="TMDB lists appear here once the server has loaded them."
         />
       ) : filteredRows.length === 0 ? (
         <TvStatePanel
-          title={`No ${filter === "movie" ? "movies" : "series"} in these lists`}
-          message="Switch back to All to see every trending list."
+          title="No matching titles"
+          message="Try another title or clear your filters."
           actionLabel="Show all"
           onAction={() => {
             setFilter("all");
+            setQuery("");
+            setGenre("");
             setHeroIndex(0);
           }}
         />
       ) : (
         filteredRows.map((row, rowIndex) => {
-          const ranked = rowIndex === 0;
+          const ranked = row.id === "trending-week";
           const cards = ranked ? row.cards.slice(0, 10) : row.cards;
           return (
             <TvMediaRail key={row.id} title={row.title}>
@@ -452,8 +577,9 @@ export function ExploreScreen(props: {
                 return (
                   <TvPosterCard
                     key={`${row.id}-${card.mediaType}-${card.tmdbId}`}
+                    exploreKey={row.id + "/" + cardKey(card)}
                     title={card.title}
-                    subtitle={subtitleParts.join(" · ")}
+                    subtitle={row.id === "for-you" ? card.overview : subtitleParts.join(" · ")}
                     serverUrl={serverUrl}
                     token={token}
                     posterUrl={card.poster}
@@ -461,7 +587,7 @@ export function ExploreScreen(props: {
                     progress={card.libraryStatus === "downloading" ? card.progress : null}
                     badge={badge}
                     defaultFocus={!activeHero && rowIndex === 0 && cardIndex === 0}
-                    onClick={() => openCard(card)}
+                    onClick={() => openCard(card, row.id + "/" + cardKey(card))}
                   />
                 );
               })}

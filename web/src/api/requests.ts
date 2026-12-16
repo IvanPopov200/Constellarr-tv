@@ -5,6 +5,7 @@ import type { DiscoveryPermissions } from "./discovery";
 import { ApiError, encodeUriComponentStrict } from "./types";
 
 export interface ApprovalState {
+  manual?: boolean;
   profileId?: string | null;
   rootId?: string | null;
   monitored: boolean;
@@ -23,6 +24,8 @@ export interface DeliveryState {
 }
 
 export interface MediaRequest {
+  seasons?: number[] | null;
+  deferredSeasons?: number[] | null;
   id: string;
   userId: string;
   userName: string;
@@ -77,14 +80,6 @@ export interface RequestDetailResponse {
   permissions: DiscoveryPermissions;
 }
 
-export interface ApproveInput {
-  profileId?: string | null;
-  rootId?: string | null;
-  monitored?: boolean | null;
-  monitorMode?: string | null;
-  note?: string | null;
-}
-
 export interface RequestFilter {
   status?: string | null;
   type?: string | null;
@@ -108,6 +103,7 @@ function approvalEqual(a: ApprovalState | null | undefined, b: ApprovalState | n
   return (
     (a.profileId ?? null) === (b.profileId ?? null) &&
     (a.rootId ?? null) === (b.rootId ?? null) &&
+    Boolean(a.manual) === Boolean(b.manual) &&
     a.monitored === b.monitored &&
     (a.monitorMode ?? null) === (b.monitorMode ?? null)
   );
@@ -159,25 +155,19 @@ export const RequestsApi = {
   // Guard against stale approval choices when another approver or retry modified them.
   async approveRequest(
     client: ApiClient,
-    id: string,
-    input: ApproveInput = {},
-    described: ApprovalState | null = null,
+    described: MediaRequest,
+    manual: boolean,
   ): Promise<MediaRequest> {
-    const saved = (await RequestsApi.getRequest(client, id)).request.delivery.approval ?? null;
-    if (!approvalEqual(saved, described)) {
+    const { request } = await RequestsApi.getRequest(client, described.id);
+    if (request.status !== described.status || (request.seasons ?? []).join() !== (described.seasons ?? []).join() ||
+        !approvalEqual(request.delivery.approval, described.delivery.approval)) {
       throw new ApiError(
         "Invalid",
-        "The saved choices changed. Check them, then approve again.",
+        "The request changed. Reopen it and check the seasons before approving.",
         409,
       );
     }
-    const payload: Record<string, unknown> = {};
-    if (input.profileId != null) payload.profileId = input.profileId;
-    if (input.rootId != null) payload.rootId = input.rootId;
-    if (input.monitored != null) payload.monitored = input.monitored;
-    if (input.monitorMode != null) payload.monitorMode = input.monitorMode;
-    if (input.note != null) payload.note = input.note;
-    return client.post<MediaRequest>(requestPath(id, "approve"), payload);
+    return client.post<MediaRequest>(requestPath(described.id, "approve"), manual ? { search: "manual" } : {});
   },
 
   rejectRequest(client: ApiClient, id: string, reason: string): Promise<MediaRequest> {

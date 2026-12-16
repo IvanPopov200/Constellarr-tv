@@ -6,6 +6,7 @@ import {
   Permissions,
   RequestsApi,
   UNKNOWN_VALUE,
+  type ApiClient,
   type MediaRequest,
   type ServerEvent,
   type StatusModel,
@@ -24,7 +25,7 @@ type SignedInSession = Extract<SessionState, { status: "signedIn" }>;
 type RequestFilterTab = "all" | "pending" | "approved" | "declined";
 
 type PendingConfirm =
-  | { kind: "approve"; request: MediaRequest }
+  | { kind: "approve"; request: MediaRequest; manual: boolean }
   | { kind: "reject"; request: MediaRequest; reason: string }
   | { kind: "cancel"; request: MediaRequest };
 
@@ -221,7 +222,7 @@ function RequestRowItem({
   const state = resolveRequestState(request, canApprove);
   const titleText = request.year > 0 ? `${request.title} (${request.year})` : request.title;
   const relTime = formatRelativeOrDate(request.createdAt);
-  const metaParts: string[] = [request.mediaType === "tv" ? "Series" : "Movie"];
+  const metaParts: string[] = [mediaLabel(request)];
   if (canApprove) {
     metaParts.push(`Requested by ${requesterDisplayName(request, currentUserId)}`);
   }
@@ -311,6 +312,7 @@ function RequestRowItem({
 }
 
 function RequestActionModal({
+  client,
   request,
   canApprove,
   currentUserId,
@@ -318,6 +320,7 @@ function RequestActionModal({
   error,
   onClose,
   onOpenLibrary,
+  allowManual,
   onApprove,
   onReject,
   onCancelRequest,
@@ -328,8 +331,10 @@ function RequestActionModal({
   busy: boolean;
   error: string | null;
   onClose: () => void;
+  client: ApiClient;
   onOpenLibrary: () => void;
-  onApprove: () => void;
+  allowManual: boolean;
+  onApprove: (manual: boolean) => void;
   onReject: (reason: string) => void;
   onCancelRequest: () => void;
 }) {
@@ -359,13 +364,27 @@ function RequestActionModal({
   const state = resolveRequestState(request, canApprove);
   const showLibrary = canOpenInLibrary(request);
   const showApprove = canApprove && (request.status === "pending" || request.status === "approving");
+  const savedManual = request.delivery.approval?.manual === true;
+  const [history, setHistory] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    void RequestsApi.getRequest(client, request.id, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      setHistory((result.events ?? []).slice().sort((a,b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 3).map(event => [event.actorName, event.action.replace(/_/g, " "), event.message,
+          formatRelativeOrDate(event.createdAt)].filter(Boolean).join(" · ")).join("\n"));
+    }, () => {
+      if (!controller.signal.aborted) setHistory("Request history is unavailable.");
+    });
+    return () => controller.abort();
+  }, [client, request.id, request.updatedAt]);
   const showDecline = canApprove && request.status === "pending";
   const showCancel =
     Boolean(currentUserId) && request.userId === currentUserId && request.status === "pending";
 
   const relTime = formatRelativeOrDate(request.createdAt);
   const metaParts = [
-    request.mediaType === "tv" ? "TV Series" : "Movie",
+    mediaLabel(request),
     canApprove ? `Requested by ${requesterDisplayName(request, currentUserId)}` : null,
     relTime !== UNKNOWN_VALUE ? relTime : null,
   ].filter((part): part is string => Boolean(part));
@@ -409,6 +428,8 @@ function RequestActionModal({
           {metaParts.join(" · ")}
         </p>
 
+        {request.message && <p className="tv-dialog__message">{request.message}</p>}
+        {history && <p className="tv-dialog__message" style={{ whiteSpace: "pre-line" }}>{history}</p>}
         {state.detail ? (
           <p className="tv-dialog__message" style={{ color: "var(--color-foreground)" }}>
             {state.detail}
@@ -427,7 +448,7 @@ function RequestActionModal({
         {showDecline ? (
           <div className="tv-field" style={{ marginTop: 24, marginBottom: 0 }}>
             <label htmlFor="tv-decline-reason" className="tv-field__label">
-              Reason for declining (optional)
+              Reason for declining (required)
             </label>
             <input
               id="tv-decline-reason"
@@ -459,22 +480,27 @@ function RequestActionModal({
           {showApprove ? (
             <div style={{ marginBottom: 14 }}>
               <TvButton
-                label="Approve"
+                label={savedManual ? "Resume manual approval" : "Approve"}
                 variant="primary"
                 defaultFocus={takeDefaultFocus()}
                 disabled={busy}
-                onClick={onApprove}
+                onClick={() => onApprove(savedManual)}
               />
             </div>
           ) : null}
 
+          {showApprove && request.status === "pending" && !savedManual && allowManual && ["movie", "tv"].includes(request.mediaType) && (
+            <div style={{ marginBottom: 14 }}>
+              <TvButton label="Approve and choose release" disabled={busy} onClick={() => onApprove(true)} />
+            </div>
+          )}
           {showDecline ? (
             <div style={{ marginBottom: 14 }}>
               <TvButton
                 label="Decline"
                 variant="destructive"
                 defaultFocus={takeDefaultFocus()}
-                disabled={busy}
+                disabled={busy || !declineReason.trim()}
                 onClick={() => onReject(declineReason)}
               />
             </div>
@@ -534,6 +560,7 @@ export function RequestsScreen(props: {
   const [error, setError] = useState<unknown>(null);
   const [reloadTick, setReloadTick] = useState(0);
   const [selectedTab, setSelectedTab] = useState<RequestFilterTab>("all");
+  const [approvalNotice, setApprovalNotice] = useState("");
   const [activeRequestId, setActiveRequestId] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
@@ -656,9 +683,8 @@ export function RequestsScreen(props: {
     if (pendingConfirm.kind === "approve") {
       work = RequestsApi.approveRequest(
         signedIn.api,
-        req.id,
-        {},
-        req.delivery.approval ?? null,
+        req,
+        pendingConfirm.manual,
       );
     } else if (pendingConfirm.kind === "reject") {
       work = RequestsApi.rejectRequest(signedIn.api, req.id, pendingConfirm.reason);
@@ -667,7 +693,15 @@ export function RequestsScreen(props: {
     }
 
     void work
-      .then(() => {
+      .then((updated) => {
+        const deferred = updated.deferredSeasons ?? [];
+        setApprovalNotice(deferred.length
+          ? "Approved " + updated.title + ". Waiting for season information: " + deferred.join(", ") + "." : "");
+        if (pendingConfirm.kind === "approve" && pendingConfirm.manual && !deferred.length &&
+            hasPermission(signedIn, Permissions.LIBRARY_READ) && updated.libraryId) {
+          if (updated.mediaType === "movie") onOpenMovie(updated.libraryId);
+          else onOpenSeries(updated.libraryId);
+        }
         setPendingConfirm(null);
         setActiveRequestId(null);
         setReloadTick((tick) => tick + 1);
@@ -675,6 +709,7 @@ export function RequestsScreen(props: {
       .catch((err: unknown) => {
         setPendingConfirm(null);
         setActionError(describeError(err));
+        if (err instanceof ApiError && err.status === 409) setReloadTick(tick => tick + 1);
       })
       .finally(() => {
         setActionBusy(false);
@@ -686,8 +721,9 @@ export function RequestsScreen(props: {
     const req = pendingConfirm.request;
     if (pendingConfirm.kind === "approve") {
       return {
-        title: `Approve ${req.title}?`,
-        message: `${req.title} will be added to the library with the server's default profile and folder, and Constellarr will search for it.`,
+        title: `Approve ${req.title} · ${mediaLabel(req)}?`,
+        message: pendingConfirm.manual ? "Approve with server defaults and leave release selection to you. No automatic download."
+          : "Approve with server defaults. Constellarr will search and may start downloading.",
         confirmLabel: actionBusy ? "Approving…" : "Approve",
         destructive: false,
       };
@@ -753,6 +789,7 @@ export function RequestsScreen(props: {
         />
       </div>
 
+      {approvalNotice && <p role="status" className="tv-page-subtitle">{approvalNotice}</p>}
       <div className="tv-chip-row">
         {REQUEST_TABS.map((tab) => {
           const count = loaded ? filterRequests(requests, tab.id).length : null;
@@ -810,6 +847,7 @@ export function RequestsScreen(props: {
 
       {activeRequest && !pendingConfirm ? (
         <RequestActionModal
+          client={signedIn.api}
           request={activeRequest}
           canApprove={canApprove}
           currentUserId={currentUserId}
@@ -829,9 +867,10 @@ export function RequestsScreen(props: {
               onOpenSeries(activeRequest.libraryId);
             }
           }}
-          onApprove={() => {
+          allowManual={session.can(Permissions.LIBRARY_READ) && session.can(Permissions.LIBRARY_WRITE)}
+          onApprove={(manual) => {
             setActionError(null);
-            setPendingConfirm({ kind: "approve", request: activeRequest });
+            setPendingConfirm({ kind: "approve", manual, request: activeRequest });
           }}
           onReject={(reason) => {
             setActionError(null);
@@ -861,4 +900,10 @@ export function RequestsScreen(props: {
       ) : null}
     </div>
   );
+}
+
+function mediaLabel(request: MediaRequest) {
+  if (request.mediaType === "music") return "Music";
+  if (request.mediaType !== "tv") return "Movie";
+  return request.seasons?.length ? "Seasons " + request.seasons.join(", ") : "Series · All seasons";
 }

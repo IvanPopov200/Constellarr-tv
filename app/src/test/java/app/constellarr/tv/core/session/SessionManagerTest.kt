@@ -207,7 +207,7 @@ class SessionManagerTest {
                     .setResponseCode(200)
                     .setBody("""{"id":"u1","name":"alex","permissions":$permissions}""")
 
-                "/api/v1/movies/m1/refresh" -> MockResponse()
+                "/api/v1/movies/m1/search" -> MockResponse()
                     .setResponseCode(403)
                     .setBody("""{"error":"permission denied","code":"permission_denied","permission":"library.write"}""")
 
@@ -223,7 +223,7 @@ class SessionManagerTest {
             permissions = """["library.read"]"""
             val api = (manager.state.value as SessionState.SignedIn).api
             try {
-                MoviesApi.refreshMovie(api, "m1")
+                MoviesApi.searchReleases(api, "m1")
             } catch (error: ApiError) {
                 assertEquals(ApiErrorKind.Forbidden, error.kind)
             }

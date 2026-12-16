@@ -75,12 +75,17 @@ export class ArtworkBlobCache {
 
     const task = (async () => {
       try {
-        const res = await this.fetchFn(request.uri, {
+        const get = () => this.fetchFn(request.uri, {
           method: "GET",
           headers: request.headers,
+          credentials: "omit",
           redirect: "manual",
           signal,
         });
+        let res = await get();
+        if (res.status >= 502 && res.status <= 504 && !res.headers.has("Retry-After") && !signal?.aborted) {
+          res = await get();
+        }
         if (res.type === "opaqueredirect" || res.status < 200 || res.status > 299) {
           return null;
         }

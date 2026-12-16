@@ -6,8 +6,6 @@ import {
   isAbortError,
   Permissions,
   RequestsApi,
-  type AddChoice,
-  type AddOptions,
   type ExploreCard,
   type ExploreRow,
   type MediaRequest,
@@ -19,6 +17,7 @@ import {
 } from "../../api";
 import type { SessionManager, SessionState } from "../../session";
 import { useBackHandler, usePointerFocusHandlers } from "../../ui/focus";
+import { TrailerButton } from "../../ui/TrailerButton";
 import { TvImage } from "../../ui/TvImage";
 import {
   TvButton,
@@ -30,33 +29,10 @@ import {
 } from "../../ui/TvPrimitives";
 
 type SignedInSession = Extract<SessionState, { status: "signedIn" }>;
-type TitleAction = "library" | "add" | "request" | "requested" | "none";
-
-type PendingConfirm =
-  | { kind: "add"; choice: AddChoice; confirmLabel: string }
-  | { kind: "request" };
+type PendingConfirm = "manual" | "request";
 
 const EXPLORE_TOPICS = new Set(["movies", "tv", "requests"]);
 const POLL_INTERVAL_MS = 30_000;
-
-const MONITOR_LABELS: Record<string, string> = {
-  all: "every episode",
-  future: "episodes that air from now on",
-  none: "no episodes",
-  missing: "episodes without a file",
-  existing: "episodes that already have a file",
-  first: "the first season",
-  latest: "the latest season",
-};
-
-const SERIES_MONITOR_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: "all", label: "All episodes" },
-  { value: "future", label: "Future episodes" },
-  { value: "missing", label: "Missing episodes" },
-  { value: "first", label: "First season" },
-  { value: "latest", label: "Latest season" },
-  { value: "none", label: "Not monitored" },
-];
 
 function hasPermission(signedIn: SignedInSession, permission: string): boolean {
   return signedIn.user?.permissions.includes(permission) === true;
@@ -93,42 +69,6 @@ function notSetUpReason(error: unknown): string | null {
     return error.message.trim() || "TMDB discovery is not configured on this server.";
   }
   return null;
-}
-
-function defaultAddChoice(mediaType: string): AddChoice {
-  if (mediaType === "movie") {
-    return { kind: "movie", profileId: "", rootId: "", monitored: true, search: true };
-  }
-  return { kind: "tv", profileId: "", rootId: "", monitor: "all", search: true };
-}
-
-function describeAdd(title: string, choice: AddChoice, options: AddOptions | null): string {
-  const profileName = options?.profiles.find((p) => p.id === (choice.profileId ?? ""))?.name;
-  const rootPath = options?.roots.find((r) => r.id === (choice.rootId ?? ""))?.path;
-  const placeParts: string[] = [];
-  if (profileName && profileName.trim().length > 0) placeParts.push(`${profileName} quality`);
-  if (rootPath && rootPath.trim().length > 0) placeParts.push(`in ${rootPath}`);
-  const place = placeParts.join(", ");
-  const added =
-    place.length > 0
-      ? `${title} will be added to the library with ${place}`
-      : `${title} will be added to the library`;
-
-  if (choice.kind === "movie") {
-    if (choice.search) {
-      return `${added}. Constellarr will search for it and download the best release.`;
-    }
-    if (choice.monitored) {
-      return `${added} and wait in Wanted until you choose a release.`;
-    }
-    return `${added}, not monitored. Nothing is downloaded.`;
-  }
-
-  if ((choice.monitor ?? "all") === "none") {
-    return `${added}, not monitored. Nothing is downloaded.`;
-  }
-  const scope = MONITOR_LABELS[choice.monitor ?? "all"] ?? "monitored episodes";
-  return `${added}. Constellarr will search for ${scope} and download them.`;
 }
 
 function exploreCardStatus(card: ExploreCard): StatusModel | null {
@@ -168,18 +108,6 @@ function exploreCardStatus(card: ExploreCard): StatusModel | null {
     return { label: "Requested", tone: "neutral" };
   }
   return null;
-}
-
-function resolveTitleAction(
-  card: ExploreCard,
-  canWriteLibrary: boolean,
-  canWriteRequests: boolean,
-): TitleAction {
-  if (card.libraryId && card.libraryId.trim().length > 0) return "library";
-  if (canWriteLibrary) return "add";
-  if (card.requestId && card.requestId.trim().length > 0) return "requested";
-  if (canWriteRequests) return "request";
-  return "none";
 }
 
 function resolveUserRequestBanner(req: MediaRequest): { label: string; detail: string } {
@@ -352,9 +280,7 @@ export function ExploreTitleScreen(props: {
   const hasRelatedRef = useRef(false);
 
   const [userRequest, setUserRequest] = useState<MediaRequest | null>(null);
-  const [addOptions, setAddOptions] = useState<AddOptions | null>(null);
-  const [addChoice, setAddChoice] = useState<AddChoice>(() => defaultAddChoice(normalizedType));
-  const [showAddOptions, setShowAddOptions] = useState(false);
+  const [seasons, setSeasons] = useState<number[]>([]);
 
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
@@ -371,8 +297,7 @@ export function ExploreTitleScreen(props: {
     setRelatedError(null);
     setRelatedLoading(true);
     setUserRequest(null);
-    setAddChoice(defaultAddChoice(normalizedType));
-    setShowAddOptions(false);
+    setSeasons([]);
     setPendingConfirm(null);
     setActionError(null);
   }, [normalizedType, tmdbId, signedIn.connection.serverUrl, signedIn.connection.token]);
@@ -441,14 +366,8 @@ export function ExploreTitleScreen(props: {
 
   const canReadRequests =
     hasPermission(signedIn, Permissions.REQUESTS_READ) || session.can(Permissions.REQUESTS_READ);
-  const canWriteLibrary =
-    Boolean(titleView?.permissions.libraryWrite) ||
-    hasPermission(signedIn, Permissions.LIBRARY_WRITE) ||
-    session.can(Permissions.LIBRARY_WRITE);
-  const canWriteRequests =
-    Boolean(titleView?.permissions.requestsWrite) ||
-    hasPermission(signedIn, Permissions.REQUESTS_WRITE) ||
-    session.can(Permissions.REQUESTS_WRITE);
+  const canWriteLibrary = hasPermission(signedIn, Permissions.LIBRARY_WRITE) && hasPermission(signedIn, Permissions.LIBRARY_READ);
+  const canWriteRequests = hasPermission(signedIn, Permissions.REQUESTS_WRITE);
 
   const loadedImdbId = titleView?.card.imdbId?.trim() ?? "";
   const loadedMediaType = titleView?.card.mediaType ?? normalizedType;
@@ -480,28 +399,6 @@ export function ExploreTitleScreen(props: {
       controller.abort();
     };
   }, [canReadRequests, loadedImdbId, loadedMediaType, reloadTick, signedIn.api, userId]);
-
-  useEffect(() => {
-    if (!canWriteLibrary) {
-      setAddOptions(null);
-      return;
-    }
-    const controller = new AbortController();
-    let active = true;
-    void DiscoveryApi.getAddOptions(signedIn.api.withoutAuthCallback(), normalizedType, controller.signal)
-      .then((opts) => {
-        if (!active) return;
-        setAddOptions(opts);
-      })
-      .catch(() => {
-        if (!active) return;
-        setAddOptions({ profiles: [], roots: [] });
-      });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [canWriteLibrary, normalizedType, signedIn.api]);
 
   useEffect(() => {
     const unsubSse = session.subscribeSse(setSseConnected);
@@ -622,84 +519,41 @@ export function ExploreTitleScreen(props: {
   const card = titleView.card;
   const serverUrl = signedIn.connection.serverUrl;
   const token = signedIn.connection.token;
-  const action = resolveTitleAction(card, canWriteLibrary, canWriteRequests);
   const status = exploreCardStatus(card);
   const libraryId = card.libraryId?.trim() ?? "";
-  const imdbId = card.imdbId?.trim() ?? "";
 
   const metaParts = [
     card.year && card.year > 0 ? String(card.year) : null,
     card.mediaType === "movie" ? "Movie" : "TV Series",
-    titleView.studio.trim() || null,
+    titleView.studio?.trim() || null,
     card.rating > 0 ? `★ ${card.rating.toFixed(1)}` : null,
   ].filter((part): part is string => Boolean(part));
 
-  const addWillSearch =
-    addChoice.kind === "movie" || (addChoice.kind === "tv" && (addChoice.monitor ?? "all") !== "none");
-  const addButtonLabel = addWillSearch ? "Add and search" : "Add";
-
-  const handleConfirmSubmit = () => {
+  const canRequest = canWriteRequests && card.libraryStatus !== "available" &&
+    (!card.requestId || Boolean(card.requestSeasons?.length) || ["rejected", "cancelled"].includes(card.requestStatus ?? ""));
+  const manual = pendingConfirm === "manual";
+  const scope = card.mediaType !== "tv" ? card.title : !seasons.length
+    ? `${card.title} (all seasons, including future seasons)`
+    : `${card.title} (seasons ${seasons.join(", ")})`;
+  const handleConfirmSubmit = async () => {
     if (actionBusy || !pendingConfirm) return;
     setActionBusy(true);
     setActionError(null);
-
-    if (pendingConfirm.kind === "add") {
-      if (!imdbId) {
-        setActionBusy(false);
-        setPendingConfirm(null);
-        return;
+    try {
+      const updated = await DiscoveryApi.acquire(signedIn.api, card, manual, seasons);
+      setTitleView({ ...titleView, card: updated });
+      setReloadTick(tick => tick + 1);
+      if (manual && updated.libraryId) {
+        if (card.mediaType === "movie") onOpenMovie(updated.libraryId);
+        else onOpenSeries(updated.libraryId);
       }
-      const chosen = pendingConfirm.choice;
-      void DiscoveryApi.addTitle(signedIn.api, card, imdbId, chosen)
-        .then((id) => {
-          setPendingConfirm(null);
-          if (card.mediaType === "movie") {
-            onOpenMovie(id);
-          } else {
-            onOpenSeries(id);
-          }
-        })
-        .catch((err: unknown) => {
-          setPendingConfirm(null);
-          setActionError(describeError(err));
-        })
-        .finally(() => {
-          setActionBusy(false);
-        });
-      return;
+    } catch (error) {
+      setActionError(describeError(error));
+    } finally {
+      setActionBusy(false);
+      setPendingConfirm(null);
     }
-
-    void DiscoveryApi.requestTitle(signedIn.api, card.mediaType, card.tmdbId)
-      .then(() => {
-        setPendingConfirm(null);
-        setReloadTick((tick) => tick + 1);
-      })
-      .catch((err: unknown) => {
-        setPendingConfirm(null);
-        setActionError(describeError(err));
-      })
-      .finally(() => {
-        setActionBusy(false);
-      });
   };
-
-  const confirmDialogProps = (() => {
-    if (!pendingConfirm) return null;
-    if (pendingConfirm.kind === "add") {
-      return {
-        title: `Add ${card.title}?`,
-        message: describeAdd(card.title, pendingConfirm.choice, addOptions),
-        confirmLabel: actionBusy ? "Adding…" : pendingConfirm.confirmLabel,
-      };
-    }
-    const scopePhrase = card.mediaType === "tv" ? `${card.title}, every season,` : card.title;
-    return {
-      title: `Request ${card.title}?`,
-      message: `An administrator will be asked to add ${scopePhrase} to the library. You can follow its progress in Requests.`,
-      confirmLabel: actionBusy ? "Requesting…" : "Request",
-    };
-  })();
-
   const userRequestBanner = userRequest ? resolveUserRequestBanner(userRequest) : null;
 
   return (
@@ -735,7 +589,7 @@ export function ExploreTitleScreen(props: {
 
           <h1 className="tv-hero__title">{card.title}</h1>
 
-          {titleView.tagline.trim().length > 0 ? (
+          {titleView.tagline?.trim() ? (
             <p
               style={{
                 margin: "12px 0 0",
@@ -754,12 +608,12 @@ export function ExploreTitleScreen(props: {
             </div>
           ) : null}
 
-          {card.overview.trim().length > 0 ? (
+          {card.overview?.trim() ? (
             <p className="tv-detail-plot">{card.overview}</p>
           ) : null}
 
           <div className="tv-detail-actions">
-            {action === "library" && libraryId ? (
+            {libraryId ? (
               card.mediaType === "movie" && card.libraryStatus === "available" ? (
                 <>
                   <TvButton
@@ -786,52 +640,15 @@ export function ExploreTitleScreen(props: {
               )
             ) : null}
 
-            {action === "add" && imdbId ? (
-              <>
-                <TvButton
-                  label={addButtonLabel}
-                  variant="primary"
-                  defaultFocus
-                  disabled={actionBusy}
-                  onClick={() => {
-                    setActionError(null);
-                    const submitted: AddChoice =
-                      addChoice.kind === "movie"
-                        ? { ...addChoice, search: true }
-                        : { ...addChoice, search: (addChoice.monitor ?? "all") !== "none" };
-                    setPendingConfirm({ kind: "add", choice: submitted, confirmLabel: addButtonLabel });
-                  }}
-                />
-                <TvButton
-                  label={showAddOptions ? "Hide add options" : "Add options"}
-                  variant="secondary"
-                  disabled={actionBusy}
-                  onClick={() => setShowAddOptions((prev) => !prev)}
-                />
-              </>
-            ) : null}
-
-            {action === "request" ? (
-              <TvButton
-                label="Request title"
-                variant="primary"
-                defaultFocus
-                disabled={actionBusy}
-                onClick={() => {
-                  setActionError(null);
-                  setPendingConfirm({ kind: "request" });
-                }}
-              />
-            ) : null}
-
+            {canRequest && <TvButton label="Request title" variant="primary" defaultFocus={!libraryId}
+              onClick={() => setPendingConfirm("request")} />}
+            {!libraryId && canWriteLibrary && <TvButton label="Choose release" defaultFocus={!canRequest}
+              onClick={() => setPendingConfirm("manual")} />}
+            <TrailerButton videoKey={titleView.trailers?.[0]?.key} />
             <TvButton
               label="Back"
               variant="secondary"
-              defaultFocus={
-                action === "requested" ||
-                action === "none" ||
-                (action === "add" && !imdbId)
-              }
+              defaultFocus={!libraryId && !canRequest && !canWriteLibrary}
               disabled={actionBusy}
               onClick={onBack}
             />
@@ -854,123 +671,24 @@ export function ExploreTitleScreen(props: {
         </div>
       ) : null}
 
-      {action === "add" && !imdbId ? (
-        <div
-          className="tv-panel"
-          style={{ borderColor: "rgba(255, 159, 10, 0.45)", padding: "24px 32px" }}
-        >
-          <div style={{ fontSize: 24, fontWeight: 700, color: "var(--color-signal)" }}>
-            No IMDb match
+      {canRequest && card.mediaType === "tv" && titleView.seasons?.some(s => s.number > 0) && (
+        <section className="tv-panel">
+          <h2 className="tv-rail__title">Request seasons</h2>
+          <div className="tv-chip-row">
+            <OptionChip label="All seasons" active={!seasons.length} onClick={() => setSeasons([])} />
+            {titleView.seasons.filter(s => s.number > 0).map(({number}) => (
+              <OptionChip key={number} label={`S${number}`} active={seasons.includes(number)}
+                onClick={() => setSeasons(prev => prev.includes(number) ? prev.filter(n => n !== number)
+                  : [...prev, number].sort((a,b) => a - b))} />
+            ))}
+            <TvButton label="Request selection" onClick={() => setPendingConfirm("request")} />
           </div>
-          <div style={{ marginTop: 8, fontSize: 22, color: "var(--color-muted-foreground)" }}>
-            TMDB has no IMDb ID for this title yet, so the library cannot add it.
-          </div>
-        </div>
-      ) : null}
-
-      {action === "add" && showAddOptions && imdbId ? (
-        <div className="tv-panel">
-          <h2 style={{ margin: "0 0 24px", fontSize: 30, fontWeight: 700 }}>Add options</h2>
-
-          {addOptions && addOptions.profiles.length > 0 ? (
-            <div style={{ marginBottom: 20 }}>
-              <div className="tv-field__label">Quality profile</div>
-              <div className="tv-chip-row" style={{ marginBottom: 0 }}>
-                <OptionChip
-                  label="Server default"
-                  active={(addChoice.profileId ?? "") === ""}
-                  onClick={() => setAddChoice({ ...addChoice, profileId: "" })}
-                />
-                {addOptions.profiles.map((profile) => (
-                  <OptionChip
-                    key={profile.id}
-                    label={profile.name}
-                    active={(addChoice.profileId ?? "") === profile.id}
-                    onClick={() => setAddChoice({ ...addChoice, profileId: profile.id })}
-                  />
-                ))}
-              </div>
-            </div>
-          ) : null}
-
-          {addOptions && addOptions.roots.length > 0 ? (
-            <div style={{ marginBottom: 20 }}>
-              <div className="tv-field__label">Root folder</div>
-              <div className="tv-chip-row" style={{ marginBottom: 0 }}>
-                <OptionChip
-                  label="Server default"
-                  active={(addChoice.rootId ?? "") === ""}
-                  onClick={() => setAddChoice({ ...addChoice, rootId: "" })}
-                />
-                {addOptions.roots.map((root) => (
-                  <OptionChip
-                    key={root.id}
-                    label={root.path}
-                    active={(addChoice.rootId ?? "") === root.id}
-                    onClick={() => setAddChoice({ ...addChoice, rootId: root.id })}
-                  />
-                ))}
-              </div>
-            </div>
-          ) : null}
-
-          {addChoice.kind === "movie" ? (
-            <div>
-              <div className="tv-field__label">Monitoring</div>
-              <div className="tv-chip-row" style={{ marginBottom: 16 }}>
-                <OptionChip
-                  label="Monitored"
-                  active={addChoice.monitored !== false}
-                  onClick={() => setAddChoice({ ...addChoice, monitored: true })}
-                />
-                <OptionChip
-                  label="Not monitored"
-                  active={addChoice.monitored === false}
-                  onClick={() => setAddChoice({ ...addChoice, monitored: false })}
-                />
-              </div>
-              <TvButton
-                label="Add without searching"
-                variant="secondary"
-                disabled={actionBusy}
-                onClick={() => {
-                  setActionError(null);
-                  setPendingConfirm({
-                    kind: "add",
-                    choice: { ...addChoice, search: false },
-                    confirmLabel: "Add",
-                  });
-                }}
-              />
-            </div>
-          ) : (
-            <div>
-              <div className="tv-field__label">Monitor mode</div>
-              <div className="tv-chip-row" style={{ marginBottom: 0 }}>
-                {SERIES_MONITOR_OPTIONS.map((opt) => (
-                  <OptionChip
-                    key={opt.value}
-                    label={opt.label}
-                    active={(addChoice.monitor ?? "all") === opt.value}
-                    onClick={() =>
-                      setAddChoice({
-                        ...addChoice,
-                        monitor: opt.value,
-                        search: opt.value !== "none",
-                      })
-                    }
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      ) : null}
-
+        </section>
+      )}
       {userRequestBanner ? (
         <div className="tv-panel" style={{ padding: "24px 32px" }}>
           <div style={{ fontSize: 24, fontWeight: 700 }}>
-            Your request · {userRequestBanner.label}
+            Your request · {userRequestBanner.label}{userRequest?.seasons?.length ? " · Seasons " + userRequest.seasons.join(", ") : ""}
           </div>
           <div style={{ marginTop: 6, fontSize: 22, color: "var(--color-muted-foreground)" }}>
             {userRequestBanner.detail}
@@ -978,7 +696,7 @@ export function ExploreTitleScreen(props: {
         </div>
       ) : null}
 
-      {titleView.keywords.length > 0 ? (
+      {titleView.keywords?.length > 0 ? (
         <div style={{ display: "flex", flexWrap: "wrap", marginBottom: 32 }}>
           {titleView.keywords.slice(0, 10).map((keyword) => (
             <span
@@ -992,7 +710,7 @@ export function ExploreTitleScreen(props: {
         </div>
       ) : null}
 
-      {titleView.people.length > 0 ? (
+      {titleView.people?.length > 0 ? (
         <section className="tv-rail">
           <div className="tv-rail__header">
             <h2 className="tv-rail__title">Cast &amp; crew</h2>
@@ -1048,12 +766,12 @@ export function ExploreTitleScreen(props: {
         ))
       )}
 
-      {confirmDialogProps ? (
-        <TvConfirmDialog
-          open={Boolean(pendingConfirm)}
-          title={confirmDialogProps.title}
-          message={confirmDialogProps.message}
-          confirmLabel={confirmDialogProps.confirmLabel}
+      {pendingConfirm ? (
+        <TvConfirmDialog open
+          title={manual ? `Choose a release for ${card.title}?` : `Request ${scope}?`}
+          message={manual ? "Constellarr will add this title for manual selection. No download starts until you confirm a release."
+            : "Send this request for approval. Existing requests will include any additional seasons."}
+          confirmLabel={actionBusy ? "Sending…" : manual ? "Continue" : "Request"}
           onConfirm={handleConfirmSubmit}
           onCancel={() => {
             if (!actionBusy) {

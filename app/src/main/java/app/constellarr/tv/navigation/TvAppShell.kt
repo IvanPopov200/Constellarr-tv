@@ -46,7 +46,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
+import kotlinx.coroutines.flow.first
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -164,8 +166,10 @@ private fun SignedInShell(
     var pendingContentFocus by remember { mutableStateOf(false) }
     var contentHasFocus by remember { mutableStateOf(false) }
 
-    LaunchedEffect(contentFocusNonce, currentDestination) {
+    LaunchedEffect(contentFocusNonce, backStackEntry) {
         if (!pendingContentFocus) return@LaunchedEffect
+        // The outgoing screen can still accept focus until its transition finishes.
+        backStackEntry?.lifecycle?.currentStateFlow?.first { it == Lifecycle.State.RESUMED }
         withFrameNanos { }
         repeat(20) {
             if (!pendingContentFocus || contentHasFocus) {
@@ -308,12 +312,12 @@ private fun SignedInShell(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .focusGroup()
                 .focusRequester(contentFocusRequester)
                 .onFocusChanged { state ->
                     contentHasFocus = state.hasFocus
                     if (state.hasFocus) pendingContentFocus = false
-                },
+                }
+                .focusGroup(),
         ) {
             NavHost(
                 navController = navController,
