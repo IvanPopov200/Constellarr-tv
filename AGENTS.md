@@ -7,6 +7,13 @@ server and to the Jellyfin server behind it: Home (Continue watching, Next up,
 Recently added, active downloads), Library (Movies and TV), Search, Playback,
 Explore and Requests, and Downloads, all built for 10-foot D-pad navigation.
 
+Mobile and TV are companion apps. People use them to find and watch media,
+request titles, review and approve requests, and monitor activity. All
+configuration and maintenance belong exclusively in the main Constellarr web
+app, even for administrators. This includes all Constellarr Cloud settings
+and individual personalization choices. Companions can show recommendations
+already enabled in the main app.
+
 Playback uses libVLC behind a `PlaybackEngine` seam and plays the original file
 from Jellyfin whenever the device can decode it. Server transcoding is an
 explicit fallback, never the default.
