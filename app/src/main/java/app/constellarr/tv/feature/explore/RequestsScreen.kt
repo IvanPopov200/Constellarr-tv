@@ -176,6 +176,9 @@ fun RequestsScreen(
     }
 
     val filteredRequests = remember(requests, selectedTab) { filterRequests(requests, selectedTab) }
+    val tabCounts = remember(requests) {
+        RequestFilterTab.entries.associateWith { tab -> filterRequests(requests, tab).size }
+    }
     val serverUrl = signedIn.connection.serverUrl
     val token = signedIn.connection.token
 
@@ -227,7 +230,7 @@ fun RequestsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 RequestFilterTab.entries.forEach { tab ->
-                    val count = if (loaded) filterRequests(requests, tab).size else null
+                    val count = if (loaded) tabCounts[tab] else null
                     TvFilterChip(
                         label = tab.label,
                         selected = selectedTab == tab,
@@ -278,6 +281,7 @@ fun RequestsScreen(
                 items(
                     items = filteredRequests,
                     key = { it.id },
+                    contentType = { "request" },
                 ) { request ->
                     RequestListItem(
                         request = request,
@@ -523,13 +527,7 @@ private fun RequestListItem(
                     contentDescription = request.title,
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
-                    placeholder = {
-                        PosterFallbackCard(
-                            title = request.title,
-                            kind = cardMediaKind(request.mediaType),
-                            compact = true,
-                        )
-                    },
+                    crossfadeMillis = 0,
                     error = {
                         PosterFallbackCard(
                             title = request.title,

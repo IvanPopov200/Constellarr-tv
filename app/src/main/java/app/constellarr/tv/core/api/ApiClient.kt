@@ -6,7 +6,9 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationStrategy
@@ -318,17 +320,8 @@ class ApiClient(
 
         detectRedirect(url, raw.statusCode, raw.header("Location"))?.let { throw it }
 
-        val parsedJson: JsonElement? = if (raw.body.isNotBlank()) {
-            try {
-                json.parseToJsonElement(raw.body)
-            } catch (_: Exception) {
-                null
-            }
-        } else {
-            null
-        }
-
         if (raw.statusCode !in 200..299) {
+            val parsedJson = withContext(Dispatchers.Default) { parseJsonElementOrNull(raw.body) }
             val serverMessage = (parsedJson as? JsonObject)
                 ?.get("error")
                 ?.jsonPrimitive
@@ -356,16 +349,27 @@ class ApiClient(
             @Suppress("UNCHECKED_CAST")
             return null as T
         }
+        return withContext(Dispatchers.Default) {
+            try {
+                json.decodeFromString(deserializer, raw.body)
+            } catch (_: Exception) {
+                throw ApiError(
+                    kind = ApiErrorKind.Server,
+                    message = "The server sent a response the app could not read.",
+                    status = raw.statusCode,
+                    bodyJson = parseJsonElementOrNull(raw.body),
+                    headers = raw.headers,
+                )
+            }
+        }
+    }
+
+    private fun parseJsonElementOrNull(rawBody: String): JsonElement? {
+        if (rawBody.isBlank()) return null
         return try {
-            json.decodeFromString(deserializer, raw.body)
+            json.parseToJsonElement(rawBody)
         } catch (_: Exception) {
-            throw ApiError(
-                kind = ApiErrorKind.Server,
-                message = "The server sent a response the app could not read.",
-                status = raw.statusCode,
-                bodyJson = parsedJson,
-                headers = raw.headers,
-            )
+            null
         }
     }
 }

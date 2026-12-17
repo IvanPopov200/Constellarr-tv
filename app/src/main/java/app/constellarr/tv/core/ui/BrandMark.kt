@@ -1,9 +1,9 @@
 package app.constellarr.tv.core.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.geometry.Offset
@@ -38,35 +39,47 @@ fun ConstellarrBrandMark(
     modifier: Modifier = Modifier,
     color: Color = ConstellarrColors.Foreground,
 ) {
-    Canvas(modifier = modifier.size(22.dp)) {
-        val sx = size.width / 24f
-        val sy = size.height / 24f
-        val stroke = Stroke(
-            width = 0.9f * ((sx + sy) * 0.5f),
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round,
-        )
-        val path = Path().apply {
-            moveTo(5f * sx, 6f * sy)
-            lineTo(12f * sx, 4f * sy)
-            lineTo(18f * sx, 8f * sy)
-            moveTo(5f * sx, 6f * sy)
-            lineTo(9f * sx, 13f * sy)
-            lineTo(15f * sx, 17f * sy)
-            lineTo(18f * sx, 8f * sy)
-            moveTo(15f * sx, 17f * sy)
-            lineTo(20f * sx, 15f * sy)
-        }
-        drawPath(path = path, color = color.copy(alpha = 0.5f), style = stroke)
-
-        val unit = (sx + sy) * 0.5f
-        drawCircle(color = color, radius = 1.4f * unit, center = Offset(5f * sx, 6f * sy))
-        drawCircle(color = color, radius = 1.1f * unit, center = Offset(12f * sx, 4f * sy))
-        drawCircle(color = color, radius = 1.6f * unit, center = Offset(18f * sx, 8f * sy))
-        drawCircle(color = color, radius = 1.2f * unit, center = Offset(9f * sx, 13f * sy))
-        drawCircle(color = color, radius = 1.4f * unit, center = Offset(15f * sx, 17f * sy))
-        drawCircle(color = color, radius = 1.0f * unit, center = Offset(20f * sx, 15f * sy))
-    }
+    Spacer(
+        modifier = modifier
+            .size(22.dp)
+            .drawWithCache {
+                val sx = size.width / 24f
+                val sy = size.height / 24f
+                val unit = (sx + sy) * 0.5f
+                val stroke = Stroke(
+                    width = 0.9f * unit,
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round,
+                )
+                val path = Path().apply {
+                    moveTo(5f * sx, 6f * sy)
+                    lineTo(12f * sx, 4f * sy)
+                    lineTo(18f * sx, 8f * sy)
+                    moveTo(5f * sx, 6f * sy)
+                    lineTo(9f * sx, 13f * sy)
+                    lineTo(15f * sx, 17f * sy)
+                    lineTo(18f * sx, 8f * sy)
+                    moveTo(15f * sx, 17f * sy)
+                    lineTo(20f * sx, 15f * sy)
+                }
+                val lineColor = color.copy(alpha = 0.5f)
+                val c1 = Offset(5f * sx, 6f * sy)
+                val c2 = Offset(12f * sx, 4f * sy)
+                val c3 = Offset(18f * sx, 8f * sy)
+                val c4 = Offset(9f * sx, 13f * sy)
+                val c5 = Offset(15f * sx, 17f * sy)
+                val c6 = Offset(20f * sx, 15f * sy)
+                onDrawBehind {
+                    drawPath(path = path, color = lineColor, style = stroke)
+                    drawCircle(color = color, radius = 1.4f * unit, center = c1)
+                    drawCircle(color = color, radius = 1.1f * unit, center = c2)
+                    drawCircle(color = color, radius = 1.6f * unit, center = c3)
+                    drawCircle(color = color, radius = 1.2f * unit, center = c4)
+                    drawCircle(color = color, radius = 1.4f * unit, center = c5)
+                    drawCircle(color = color, radius = 1.0f * unit, center = c6)
+                }
+            },
+    )
 }
 
 fun avatarInitials(name: String): String {

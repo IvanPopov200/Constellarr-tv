@@ -28,10 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,15 +40,12 @@ import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Glow
 import androidx.tv.material3.Surface
-import app.constellarr.tv.core.api.DiscoveryApi
-import app.constellarr.tv.core.api.DownloadsApi
 import app.constellarr.tv.core.api.ExploreRow
-import app.constellarr.tv.core.api.HomeApi
 import app.constellarr.tv.core.api.JellyfinHomeItem
-import app.constellarr.tv.core.api.MoviesApi
+import app.constellarr.tv.core.api.Movie
 import app.constellarr.tv.core.api.PlaybackTarget
-import app.constellarr.tv.core.api.ServerEvent
-import app.constellarr.tv.core.api.TvApi
+import app.constellarr.tv.core.api.Series
+import app.constellarr.tv.core.session.SessionDataStore
 import app.constellarr.tv.core.session.SessionManager
 import app.constellarr.tv.core.session.SessionState
 import app.constellarr.tv.core.theme.ConstellarrColors
@@ -76,18 +70,12 @@ import app.constellarr.tv.core.ui.formatDuration
 import app.constellarr.tv.core.ui.formatSpeed
 import app.constellarr.tv.core.ui.resolveArtwork
 import app.constellarr.tv.feature.library.describeApiError
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-
-private const val POLL_INTERVAL_MS = 15_000L
 
 @Composable
 fun HomeScreen(
     signedIn: SessionState.SignedIn,
     sessionManager: SessionManager,
+    dataStore: SessionDataStore,
     onPlay: (PlaybackTarget) -> Unit,
     onOpenMovie: (String) -> Unit,
     onOpenSeries: (String) -> Unit,
@@ -97,197 +85,15 @@ fun HomeScreen(
     onNavigateDownloads: () -> Unit,
 ) {
     val permissions = remember(signedIn.user) { HomePermissions.fromUser(signedIn.user) }
-    val sseConnected by sessionManager.sseConnected.collectAsState()
-    val scope = rememberCoroutineScope()
-    var uiState by remember(signedIn.connection) { mutableStateOf(HomeUiState()) }
+    val library by dataStore.library.collectAsState()
+    val jellyfin by dataStore.jellyfin.collectAsState()
+    val explore by dataStore.explore.collectAsState()
+    val downloads by dataStore.downloads.collectAsState()
+    val alerts by dataStore.alerts.collectAsState()
 
-    suspend fun loadJellyfin(silent: Boolean) {
-        if (!permissions.canReadLibrary) return
-        if (!silent) uiState = uiState.copy(jellyfinLoading = true, jellyfinError = null)
-        try {
-            val rows = HomeApi.getJellyfinRows(signedIn.api)
-            uiState = uiState.copy(
-                jellyfinRows = rows,
-                jellyfinLoaded = true,
-                jellyfinLoading = false,
-                jellyfinError = null,
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            uiState = uiState.copy(
-                jellyfinLoading = false,
-                jellyfinError = describeApiError(e),
-            )
-        }
-    }
-
-    suspend fun loadLibrary(silent: Boolean) {
-        if (!permissions.canReadLibrary) return
-        if (!silent) uiState = uiState.copy(libraryLoading = true, libraryError = null)
-        try {
-            coroutineScope {
-                val moviesDeferred = async { MoviesApi.listMovies(signedIn.api) }
-                val seriesDeferred = async { TvApi.listSeries(signedIn.api) }
-                val movies = moviesDeferred.await()
-                val series = seriesDeferred.await()
-                uiState = uiState.copy(
-                    movies = movies,
-                    series = series,
-                    libraryLoaded = true,
-                    libraryLoading = false,
-                    libraryError = null,
-                )
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            uiState = uiState.copy(
-                libraryLoading = false,
-                libraryError = describeApiError(e),
-            )
-        }
-    }
-
-    suspend fun loadDownloads(silent: Boolean) {
-        if (!permissions.canReadDownloads) return
-        if (!silent) uiState = uiState.copy(downloadsLoading = true, downloadsError = null)
-        try {
-            coroutineScope {
-                val jobsDeferred = async { DownloadsApi.listDownloads(signedIn.api) }
-                val torrentsDeferred = async { DownloadsApi.listTorrents(signedIn.api) }
-                val policyDeferred = async { DownloadsApi.getPolicy(signedIn.api) }
-                val jobs = jobsDeferred.await()
-                val torrents = torrentsDeferred.await()
-                val policy = policyDeferred.await()
-                uiState = uiState.copy(
-                    downloads = jobs,
-                    torrents = torrents,
-                    policy = policy,
-                    downloadsLoaded = true,
-                    downloadsLoading = false,
-                    downloadsError = null,
-                )
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            uiState = uiState.copy(
-                downloadsLoading = false,
-                downloadsError = describeApiError(e),
-            )
-        }
-    }
-
-    suspend fun loadExplore(silent: Boolean) {
-        if (!permissions.canReadLibrary) return
-        if (!silent) uiState = uiState.copy(exploreLoading = true, exploreError = null)
-        try {
-            val response = DiscoveryApi.getExplore(signedIn.api, DiscoveryApi.deviceRegion())
-            val firstRow = response.rows.firstOrNull { it.cards.isNotEmpty() }
-            uiState = uiState.copy(
-                exploreRow = firstRow,
-                exploreLoaded = true,
-                exploreLoading = false,
-                exploreError = null,
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            if (isExploreUnavailableError(e)) {
-                uiState = uiState.copy(
-                    exploreRow = null,
-                    exploreLoaded = true,
-                    exploreLoading = false,
-                    exploreError = null,
-                )
-            } else {
-                uiState = uiState.copy(
-                    exploreLoading = false,
-                    exploreError = describeApiError(e),
-                )
-            }
-        }
-    }
-
-    suspend fun loadAlerts(silent: Boolean) {
-        if (!permissions.canReadMonitoring) return
-        if (!silent) uiState = uiState.copy(alertsLoading = true, alertsError = null)
-        try {
-            val alerts = HomeApi.getFiringAlerts(signedIn.api)
-            uiState = uiState.copy(
-                firingAlerts = alerts,
-                alertsLoaded = true,
-                alertsLoading = false,
-                alertsError = null,
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            uiState = uiState.copy(
-                alertsLoading = false,
-                alertsError = describeApiError(e),
-            )
-        }
-    }
-
-    suspend fun loadAll(silent: Boolean) {
-        coroutineScope {
-            if (permissions.canReadLibrary) {
-                launch { loadJellyfin(silent) }
-                launch { loadLibrary(silent) }
-                launch { loadExplore(silent) }
-            }
-            if (permissions.canReadDownloads) {
-                launch { loadDownloads(silent) }
-            }
-            if (permissions.canReadMonitoring) {
-                launch { loadAlerts(silent) }
-            }
-        }
-    }
-
-    LaunchedEffect(signedIn.connection, signedIn.user) {
+    LaunchedEffect(dataStore, signedIn.user, permissions) {
         if (signedIn.user != null && permissions.hasAnySection) {
-            loadAll(silent = false)
-        }
-    }
-
-    LaunchedEffect(signedIn.connection, signedIn.user, permissions) {
-        if (signedIn.user == null || !permissions.hasAnySection) return@LaunchedEffect
-        sessionManager.events.collect { event ->
-            when (event) {
-                is ServerEvent.Progress -> {
-                    val patched = applyProgressToHomeState(uiState, event.transfer)
-                    uiState = patched.state
-                    if (patched.needsDownloadsReload && permissions.canReadDownloads) {
-                        launch { loadDownloads(silent = true) }
-                    }
-                }
-
-                is ServerEvent.TopicChanged -> when (event.topic) {
-                    "movies", "tv" -> {
-                        launch { loadLibrary(silent = true) }
-                        launch { loadJellyfin(silent = true) }
-                    }
-
-                    "downloads", "torrents" -> launch { loadDownloads(silent = true) }
-                    "alerts" -> launch { loadAlerts(silent = true) }
-                    "requests" -> launch { loadExplore(silent = true) }
-                }
-
-                ServerEvent.Resync -> launch { loadAll(silent = true) }
-                ServerEvent.AccountChanged, ServerEvent.SignedOut -> Unit
-            }
-        }
-    }
-
-    // Fallback polling only when SSE is disconnected.
-    LaunchedEffect(sseConnected, signedIn.connection, signedIn.user, permissions) {
-        if (sseConnected || signedIn.user == null || !permissions.hasAnySection) return@LaunchedEffect
-        while (true) {
-            delay(POLL_INTERVAL_MS)
-            loadAll(silent = true)
+            dataStore.ensureHomeLoaded()
         }
     }
 
@@ -326,7 +132,30 @@ fun HomeScreen(
         return
     }
 
-    if (uiState.isInitialLoading(permissions)) {
+    val exploreRow = remember(explore.response) {
+        explore.response?.rows?.firstOrNull { it.cards.isNotEmpty() }
+    }
+    val exploreError = remember(explore.error) {
+        val err = explore.error ?: return@remember null
+        if (isExploreUnavailableError(err)) null else describeApiError(err)
+    }
+    val exploreLoadedForHome = explore.loaded || (explore.error != null && isExploreUnavailableError(explore.error!!))
+
+    val hasAnyContent = jellyfin.rows.continueWatching.isNotEmpty() ||
+        jellyfin.rows.nextUp.isNotEmpty() ||
+        library.recentlyAdded.isNotEmpty() ||
+        downloads.activeTransfers.isNotEmpty() ||
+        (exploreRow != null && exploreRow.cards.isNotEmpty()) ||
+        alerts.firingAlerts.isNotEmpty()
+
+    val anyPermittedLoading = (permissions.canReadLibrary && (jellyfin.loading || library.loading || explore.loading)) ||
+        (permissions.canReadDownloads && downloads.loading) ||
+        (permissions.canReadMonitoring && alerts.loading)
+    val anyPermittedLoaded = (permissions.canReadLibrary && (jellyfin.loaded || library.loaded || exploreLoadedForHome)) ||
+        (permissions.canReadDownloads && downloads.loaded) ||
+        (permissions.canReadMonitoring && alerts.loaded)
+
+    if (!hasAnyContent && anyPermittedLoading && !anyPermittedLoaded) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -337,7 +166,15 @@ fun HomeScreen(
         return
     }
 
-    val topError = if (!uiState.hasAnyContent()) uiState.firstError(permissions) else null
+    val firstError = listOfNotNull(
+        if (permissions.canReadLibrary) library.error else null,
+        if (permissions.canReadLibrary) jellyfin.error else null,
+        if (permissions.canReadDownloads) downloads.error else null,
+        if (permissions.canReadLibrary) exploreError else null,
+        if (permissions.canReadMonitoring) alerts.error else null,
+    ).firstOrNull()
+
+    val topError = if (!hasAnyContent) firstError else null
     if (topError != null) {
         Box(
             modifier = Modifier
@@ -348,13 +185,13 @@ fun HomeScreen(
             TvErrorState(
                 title = "Could not load Home",
                 message = topError,
-                onRetry = { scope.launch { loadAll(silent = false) } },
+                onRetry = { dataStore.refreshHome(silent = false) },
             )
         }
         return
     }
 
-    if (uiState.isEmpty(permissions)) {
+    if (!hasAnyContent && !anyPermittedLoading && firstError == null) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -373,14 +210,19 @@ fun HomeScreen(
 
     val serverUrl = signedIn.connection.serverUrl
     val token = signedIn.connection.token
-    val continueWatching = uiState.continueWatching
-    val nextUp = uiState.nextUp
-    val activeTransfers = uiState.activeTransfers
-    val recentlyAdded = uiState.recentlyAdded
-    val exploreRow = uiState.exploreRow
-    val spotlight = uiState.spotlight
-    val alertBanner = remember(uiState.firingAlerts, permissions.canReadDownloads) {
-        buildAlertBanner(uiState.firingAlerts, permissions.canReadDownloads)
+    val continueWatching = remember(jellyfin.rows.continueWatching, library.movies, library.series) {
+        applyPosterFallbacks(jellyfin.rows.continueWatching, library.movies, library.series)
+    }
+    val nextUp = remember(jellyfin.rows.nextUp, library.movies, library.series) {
+        applyPosterFallbacks(jellyfin.rows.nextUp, library.movies, library.series)
+    }
+    val activeTransfers = downloads.activeTransfers
+    val recentlyAdded = library.recentlyAdded
+    val spotlight = remember(continueWatching, exploreRow, recentlyAdded, nextUp) {
+        pickHomeSpotlight(continueWatching, exploreRow, recentlyAdded, nextUp)
+    }
+    val alertBanner = remember(alerts.firingAlerts, permissions.canReadDownloads) {
+        buildAlertBanner(alerts.firingAlerts, permissions.canReadDownloads)
     }
 
     fun openJellyfinItem(item: JellyfinHomeItem) {
@@ -403,10 +245,11 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Xl),
     ) {
         if (spotlight != null) {
-            item(key = "home-hero") {
+            item(key = "home-hero", contentType = "hero") {
                 HomeHeroSection(
                     spotlight = spotlight,
-                    library = uiState,
+                    movies = library.movies,
+                    series = library.series,
                     serverUrl = serverUrl,
                     token = token,
                     onPlay = onPlay,
@@ -420,7 +263,7 @@ fun HomeScreen(
         }
 
         if (alertBanner != null) {
-            item(key = "home-alerts") {
+            item(key = "home-alerts", contentType = "callout") {
                 TvCallout(
                     title = alertBanner.title,
                     message = alertBanner.message,
@@ -432,17 +275,16 @@ fun HomeScreen(
             }
         }
 
-        if (permissions.canReadLibrary && (uiState.movies.any { movie -> movie.files.any { !it.missing } } ||
-                uiState.series.any { it.downloaded > 0 })) {
-            item(key = "watch-tonight") {
-                WatchTonight(signedIn, onOpenMovie, onOpenSeries)
+        if (permissions.canReadLibrary && library.hasPlayableContent) {
+            item(key = "watch-tonight", contentType = "watch-tonight") {
+                WatchTonight(signedIn, dataStore, onOpenMovie, onOpenSeries)
             }
         }
 
         if (continueWatching.isNotEmpty()) {
-            item(key = "home-continue-watching") {
+            item(key = "home-continue-watching", contentType = "watch-rail") {
                 TvMediaRail(title = "Continue watching") {
-                    items(continueWatching, key = { "cw:${it.id}" }) { item ->
+                    items(continueWatching, key = { "cw:${it.id}" }, contentType = { "watch-card" }) { item ->
                         val detail = jellyfinCardDetail(item)
                         val remaining = jellyfinRemainingText(item)
                         val footnote = remaining ?: item.year?.takeIf { it > 0 }?.toString() ?: "In progress"
@@ -461,9 +303,9 @@ fun HomeScreen(
         }
 
         if (nextUp.isNotEmpty()) {
-            item(key = "home-next-up") {
+            item(key = "home-next-up", contentType = "watch-rail") {
                 TvMediaRail(title = "Next up") {
-                    items(nextUp, key = { "next:${it.id}" }) { item ->
+                    items(nextUp, key = { "next:${it.id}" }, contentType = { "watch-card" }) { item ->
                         val target = jellyfinPlaybackTarget(item)
                         val detail = jellyfinCardDetail(item)
                         val footnote = when {
@@ -486,13 +328,13 @@ fun HomeScreen(
         }
 
         if (activeTransfers.isNotEmpty()) {
-            item(key = "home-downloads") {
+            item(key = "home-downloads", contentType = "transfer-rail") {
                 TvMediaRail(
                     title = "Downloading now",
                     actionLabel = "All downloads",
                     onActionClick = onNavigateDownloads,
                 ) {
-                    items(activeTransfers, key = { it.key }) { transfer ->
+                    items(activeTransfers, key = { it.key }, contentType = { "transfer-card" }) { transfer ->
                         CompactTransferCard(
                             transfer = transfer,
                             serverUrl = serverUrl,
@@ -505,13 +347,13 @@ fun HomeScreen(
         }
 
         if (recentlyAdded.isNotEmpty()) {
-            item(key = "home-recent") {
+            item(key = "home-recent", contentType = "poster-rail") {
                 TvMediaRail(
                     title = "Recently added",
                     actionLabel = "Library",
                     onActionClick = onNavigateLibrary,
                 ) {
-                    items(recentlyAdded, key = { it.key }) { card ->
+                    items(recentlyAdded, key = { it.key }, contentType = { "poster-card" }) { card ->
                         TvPosterCard(
                             title = card.title,
                             subtitle = card.meta,
@@ -530,7 +372,7 @@ fun HomeScreen(
         }
 
         if (exploreRow != null && exploreRow.cards.isNotEmpty()) {
-            item(key = "home-explore") {
+            item(key = "home-explore", contentType = "poster-rail") {
                 ExploreRail(
                     row = exploreRow,
                     serverUrl = serverUrl,
@@ -541,13 +383,12 @@ fun HomeScreen(
             }
         }
 
-        val partialError = uiState.firstError(permissions)
-        if (partialError != null) {
-            item(key = "home-partial-error") {
+        if (firstError != null) {
+            item(key = "home-partial-error", contentType = "callout") {
                 TvErrorState(
                     title = "Some sections could not be loaded",
-                    message = partialError,
-                    onRetry = { scope.launch { loadAll(silent = false) } },
+                    message = firstError,
+                    onRetry = { dataStore.refreshHome(silent = false) },
                     modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
                 )
             }
@@ -558,7 +399,8 @@ fun HomeScreen(
 @Composable
 private fun HomeHeroSection(
     spotlight: HomeSpotlight,
-    library: HomeUiState,
+    movies: List<Movie>,
+    series: List<Series>,
     serverUrl: String,
     token: String,
     onPlay: (PlaybackTarget) -> Unit,
@@ -571,11 +413,16 @@ private fun HomeHeroSection(
     when (spotlight) {
         is HomeSpotlight.Resume -> {
             val item = spotlight.item
-            val movie = if (item.mediaType == "movie") library.movies.find { it.id == item.libraryId } else null
-            val series = if (item.mediaType == "tv") library.series.find { it.id == item.libraryId } else null
-            val metadata = movie?.metadata ?: series?.metadata
-            val files = movie?.files ?: series?.episodes?.find { it.id == item.episodeId }?.files.orEmpty()
-            val quality = app.constellarr.tv.feature.library.bestFile(files)?.quality
+            val resolved = remember(item, movies, series) {
+                val movie = if (item.mediaType == "movie") movies.find { it.id == item.libraryId } else null
+                val show = if (item.mediaType == "tv") series.find { it.id == item.libraryId } else null
+                val metadata = movie?.metadata ?: show?.metadata
+                val files = movie?.files ?: show?.episodes?.find { it.id == item.episodeId }?.files.orEmpty()
+                val quality = app.constellarr.tv.feature.library.bestFile(files)?.quality
+                metadata to quality
+            }
+            val metadata = resolved.first
+            val quality = resolved.second
             val target = jellyfinPlaybackTarget(item)
             val seriesId = jellyfinSeriesId(item)
             val meta = listOfNotNull(
@@ -711,7 +558,7 @@ private fun ExploreRail(
         actionLabel = "Explore",
         onActionClick = onNavigateExplore,
     ) {
-        items(row.cards, key = { "${it.mediaType}:${it.tmdbId}" }) { card ->
+        items(row.cards, key = { "${it.mediaType}:${it.tmdbId}" }, contentType = { "poster-card" }) { card ->
             val kind = if (card.mediaType == "movie") MediaKind.Movie else MediaKind.Tv
             val subtitle = card.year?.takeIf { it > 0 }?.toString()
                 ?: if (card.mediaType == "movie") "Movie" else "Series"

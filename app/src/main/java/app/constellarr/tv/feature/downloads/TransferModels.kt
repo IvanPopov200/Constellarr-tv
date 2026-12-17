@@ -46,6 +46,8 @@ data class Transfer(
     val error: String?,
     val addedAt: String,
     val finishedAt: String,
+    val addedAtEpochMillis: Long = parseEpochMillis(addedAt),
+    val finishedAtEpochMillis: Long = parseEpochMillis(finishedAt),
 ) {
     val key: String get() = "${protocol.name}:$id"
 }
@@ -281,15 +283,24 @@ private fun parseEpochMillis(iso: String): Long {
     val trimmed = iso.trim()
     if (trimmed.isEmpty()) return 0L
     return try {
-        Instant.parse(trimmed).toEpochMilli()
+        when {
+            trimmed.endsWith("Z", ignoreCase = true) -> Instant.parse(trimmed).toEpochMilli()
+            trimmed.indexOf('+', startIndex = 10) >= 0 || trimmed.indexOf('-', startIndex = 10) >= 0 ->
+                OffsetDateTime.parse(trimmed).toInstant().toEpochMilli()
+            else -> LocalDateTime.parse(trimmed).toInstant(ZoneOffset.UTC).toEpochMilli()
+        }
     } catch (_: Exception) {
         try {
-            OffsetDateTime.parse(trimmed).toInstant().toEpochMilli()
+            Instant.parse(trimmed).toEpochMilli()
         } catch (_: Exception) {
             try {
-                LocalDateTime.parse(trimmed).toInstant(ZoneOffset.UTC).toEpochMilli()
+                OffsetDateTime.parse(trimmed).toInstant().toEpochMilli()
             } catch (_: Exception) {
-                0L
+                try {
+                    LocalDateTime.parse(trimmed).toInstant(ZoneOffset.UTC).toEpochMilli()
+                } catch (_: Exception) {
+                    0L
+                }
             }
         }
     }
@@ -301,13 +312,34 @@ fun buildQueue(
     torrents: List<TorrentJob> = emptyList(),
     paused: Boolean = false,
 ): TransferQueue {
-    val all = jobs.map { fromJob(it, paused) } + torrents.map { fromTorrent(it, paused) }
-    val activeComparator = compareBy<Transfer>({ parseEpochMillis(it.addedAt) }, { it.id })
-    val latestComparator = compareByDescending<Transfer> { parseEpochMillis(it.finishedAt) }.thenBy { it.id }
+    val active = ArrayList<Transfer>()
+    val attention = ArrayList<Transfer>()
+    val finished = ArrayList<Transfer>()
+    for (job in jobs) {
+        val transfer = fromJob(job, paused)
+        when (transfer.group) {
+            TransferGroup.Active -> active.add(transfer)
+            TransferGroup.Attention -> attention.add(transfer)
+            TransferGroup.Finished -> finished.add(transfer)
+        }
+    }
+    for (torrent in torrents) {
+        val transfer = fromTorrent(torrent, paused)
+        when (transfer.group) {
+            TransferGroup.Active -> active.add(transfer)
+            TransferGroup.Attention -> attention.add(transfer)
+            TransferGroup.Finished -> finished.add(transfer)
+        }
+    }
+    val activeComparator = compareBy<Transfer>({ it.addedAtEpochMillis }, { it.id })
+    val latestComparator = compareByDescending<Transfer> { it.finishedAtEpochMillis }.thenBy { it.id }
+    active.sortWith(activeComparator)
+    attention.sortWith(latestComparator)
+    finished.sortWith(latestComparator)
     return TransferQueue(
-        active = all.filter { it.group == TransferGroup.Active }.sortedWith(activeComparator),
-        attention = all.filter { it.group == TransferGroup.Attention }.sortedWith(latestComparator),
-        finished = all.filter { it.group == TransferGroup.Finished }.sortedWith(latestComparator).take(DownloadsApi.HISTORY_LIMIT),
+        active = active,
+        attention = attention,
+        finished = if (finished.size > DownloadsApi.HISTORY_LIMIT) finished.subList(0, DownloadsApi.HISTORY_LIMIT).toList() else finished,
     )
 }
 

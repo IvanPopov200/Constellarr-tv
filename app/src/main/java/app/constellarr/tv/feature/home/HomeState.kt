@@ -126,28 +126,41 @@ data class HomeUiState(
     val alertsLoading: Boolean = false,
     val alertsError: String? = null,
 ) {
-    val continueWatching: List<JellyfinHomeItem>
-        get() = applyPosterFallbacks(jellyfinRows.continueWatching, movies, series)
+    val continueWatching: List<JellyfinHomeItem> by lazy(LazyThreadSafetyMode.NONE) {
+        applyPosterFallbacks(jellyfinRows.continueWatching, movies, series)
+    }
 
-    val nextUp: List<JellyfinHomeItem>
-        get() = applyPosterFallbacks(jellyfinRows.nextUp, movies, series)
+    val nextUp: List<JellyfinHomeItem> by lazy(LazyThreadSafetyMode.NONE) {
+        applyPosterFallbacks(jellyfinRows.nextUp, movies, series)
+    }
 
-    val recentlyAdded: List<RecentLibraryCard>
-        get() = buildRecentlyAdded(movies, series, liveMoviePercents, HOME_RECENT_LIMIT)
+    val recentlyAdded: List<RecentLibraryCard> by lazy(LazyThreadSafetyMode.NONE) {
+        buildRecentlyAdded(movies, series, liveMoviePercents, HOME_RECENT_LIMIT)
+    }
 
-    val activeTransfers: List<ActiveTransferItem>
-        get() = buildActiveTransfers(downloads, torrents, policy?.effective?.paused == true)
+    val activeTransfers: List<ActiveTransferItem> by lazy(LazyThreadSafetyMode.NONE) {
+        buildActiveTransfers(downloads, torrents, policy?.effective?.paused == true)
+    }
 
-    val spotlight: HomeSpotlight?
-        get() = pickHomeSpotlight(continueWatching, exploreRow, recentlyAdded, nextUp)
+    val spotlight: HomeSpotlight? by lazy(LazyThreadSafetyMode.NONE) {
+        continueWatching.firstOrNull()?.let { return@lazy HomeSpotlight.Resume(it) }
+        nextUp.firstOrNull()?.let { return@lazy HomeSpotlight.Resume(it, next = true) }
+        if (exploreRow != null && exploreRow.cards.isNotEmpty()) {
+            val featured = exploreRow.cards.firstOrNull { it.backdrop.isNotBlank() } ?: exploreRow.cards.first()
+            return@lazy HomeSpotlight.Explore(card = featured, rowTitle = exploreRow.title)
+        }
+        recentlyAdded.firstOrNull()?.let { return@lazy HomeSpotlight.Recent(it) }
+        null
+    }
 
     fun hasAnyContent(): Boolean =
-        continueWatching.isNotEmpty() ||
-            nextUp.isNotEmpty() ||
-            recentlyAdded.isNotEmpty() ||
-            activeTransfers.isNotEmpty() ||
+        jellyfinRows.continueWatching.isNotEmpty() ||
+            jellyfinRows.nextUp.isNotEmpty() ||
+            movies.isNotEmpty() ||
+            series.isNotEmpty() ||
             (exploreRow != null && exploreRow.cards.isNotEmpty()) ||
-            firingAlerts.isNotEmpty()
+            firingAlerts.isNotEmpty() ||
+            activeTransfers.isNotEmpty()
 
     fun isInitialLoading(permissions: HomePermissions): Boolean {
         if (hasAnyContent()) return false
@@ -271,8 +284,17 @@ fun applyPosterFallbacks(
     series: List<Series>,
 ): List<JellyfinHomeItem> {
     if (items.isEmpty()) return emptyList()
-    val moviePosters = movies.associate { it.id to it.metadata.poster }
-    val seriesPosters = series.associate { it.id to it.metadata.poster }
+    var needsMovieLookup = false
+    var needsSeriesLookup = false
+    for (item in items) {
+        if (item.image.isBlank() && !item.libraryId.isNullOrBlank()) {
+            if (item.mediaType == "movie") needsMovieLookup = true else needsSeriesLookup = true
+        }
+    }
+    if (!needsMovieLookup && !needsSeriesLookup) return items
+
+    val moviePosters = if (needsMovieLookup) movies.associate { it.id to it.metadata.poster } else emptyMap()
+    val seriesPosters = if (needsSeriesLookup) series.associate { it.id to it.metadata.poster } else emptyMap()
     return items.map { item ->
         if (item.image.isNotBlank() || item.libraryId.isNullOrBlank()) {
             item
@@ -287,52 +309,87 @@ fun applyPosterFallbacks(
     }
 }
 
+private class RecentCandidate(
+    val key: String,
+    val addedAtEpochMillis: Long,
+    val movie: Movie? = null,
+    val series: Series? = null,
+)
+
 fun buildRecentlyAdded(
     movies: List<Movie>,
     series: List<Series>,
     liveMoviePercents: Map<String, Double> = emptyMap(),
     limit: Int = HOME_RECENT_LIMIT,
 ): List<RecentLibraryCard> {
-    val movieCards = movies.map { movie ->
-        val state = movieState(movie)
-        val livePercent = movie.jobId?.let { liveMoviePercents[it] } ?: movie.progress
-        RecentLibraryCard(
-            key = "movie:${movie.id}",
-            id = movie.id,
-            title = movie.metadata.title.ifBlank { "Untitled" },
-            poster = movie.metadata.poster,
-            kind = MediaKind.Movie,
-            status = if (state == TitleState.Downloaded) null else movieStatus(movie, livePercent),
-            meta = if (movie.metadata.year > 0) movie.metadata.year.toString() else "Movie",
-            rating = movie.metadata.rating?.takeIf { it > 0.0 },
-            progress = if (movie.status == "downloading") livePercent?.toFloat() else null,
-            addedAt = movie.addedAt,
+    if (limit <= 0 || (movies.isEmpty() && series.isEmpty())) return emptyList()
+    val candidates = ArrayList<RecentCandidate>(movies.size + series.size)
+    for (movie in movies) {
+        candidates.add(
+            RecentCandidate(
+                key = "movie:${movie.id}",
+                addedAtEpochMillis = parseIsoInstant(movie.addedAt)?.toEpochMilli() ?: 0L,
+                movie = movie,
+            ),
         )
     }
-    val seriesCards = series.map { show ->
-        val state = seriesState(show)
-        RecentLibraryCard(
-            key = "tv:${show.id}",
-            id = show.id,
-            title = show.metadata.title.ifBlank { "Untitled" },
-            poster = show.metadata.poster,
-            kind = MediaKind.Tv,
-            status = if (state == TitleState.Downloaded) null else seriesStatus(show),
-            meta = if (show.metadata.year > 0) show.metadata.year.toString() else "Series",
-            rating = show.metadata.rating?.takeIf { it > 0.0 },
-            progress = null,
-            addedAt = show.addedAt,
+    for (show in series) {
+        candidates.add(
+            RecentCandidate(
+                key = "tv:${show.id}",
+                addedAtEpochMillis = parseIsoInstant(show.addedAt)?.toEpochMilli() ?: 0L,
+                series = show,
+            ),
         )
     }
-    return (movieCards + seriesCards)
-        .sortedWith(
-            Comparator<RecentLibraryCard> { a, b ->
-                val left = parseIsoInstant(a.addedAt)?.toEpochMilli() ?: 0L
-                val right = parseIsoInstant(b.addedAt)?.toEpochMilli() ?: 0L
-                right.compareTo(left)
-            }.thenBy { it.key },
-        )
-        .take(limit)
+    candidates.sortWith(
+        Comparator<RecentCandidate> { a, b ->
+            val cmp = b.addedAtEpochMillis.compareTo(a.addedAtEpochMillis)
+            if (cmp != 0) cmp else a.key.compareTo(b.key)
+        },
+    )
+    val count = minOf(limit, candidates.size)
+    val result = ArrayList<RecentLibraryCard>(count)
+    for (idx in 0 until count) {
+        val candidate = candidates[idx]
+        val movie = candidate.movie
+        if (movie != null) {
+            val state = movieState(movie)
+            val livePercent = movie.jobId?.let { liveMoviePercents[it] } ?: movie.progress
+            result.add(
+                RecentLibraryCard(
+                    key = candidate.key,
+                    id = movie.id,
+                    title = movie.metadata.title.ifBlank { "Untitled" },
+                    poster = movie.metadata.poster,
+                    kind = MediaKind.Movie,
+                    status = if (state == TitleState.Downloaded) null else movieStatus(movie, livePercent),
+                    meta = if (movie.metadata.year > 0) movie.metadata.year.toString() else "Movie",
+                    rating = movie.metadata.rating?.takeIf { it > 0.0 },
+                    progress = if (movie.status == "downloading") livePercent?.toFloat() else null,
+                    addedAt = movie.addedAt,
+                ),
+            )
+        } else {
+            val show = candidate.series!!
+            val state = seriesState(show)
+            result.add(
+                RecentLibraryCard(
+                    key = candidate.key,
+                    id = show.id,
+                    title = show.metadata.title.ifBlank { "Untitled" },
+                    poster = show.metadata.poster,
+                    kind = MediaKind.Tv,
+                    status = if (state == TitleState.Downloaded) null else seriesStatus(show),
+                    meta = if (show.metadata.year > 0) show.metadata.year.toString() else "Series",
+                    rating = show.metadata.rating?.takeIf { it > 0.0 },
+                    progress = null,
+                    addedAt = show.addedAt,
+                ),
+            )
+        }
+    }
+    return result
 }
 
 fun pickHomeSpotlight(
@@ -448,7 +505,7 @@ fun buildActiveTransfers(
     torrents: List<TorrentJob>,
     policyHeld: Boolean = false,
 ): List<ActiveTransferItem> {
-    val items = ArrayList<ActiveTransferItem>()
+    val items = ArrayList<Pair<Long, ActiveTransferItem>>()
     for (job in jobs) {
         val percent = if (job.bytesTotal > 0L) {
             percentOf(job.bytesDone, job.bytesTotal)
@@ -460,7 +517,7 @@ fun buildActiveTransfers(
         val leftBytes = (job.bytesTotal - job.bytesDone).coerceAtLeast(0L)
         val remaining = if (speed > 0L && leftBytes > 0L) leftBytes.toDouble() / speed.toDouble() else null
         items.add(
-            ActiveTransferItem(
+            (parseIsoInstant(job.createdAt)?.toEpochMilli() ?: 0L) to ActiveTransferItem(
                 key = "usenet:${job.id}",
                 id = job.id,
                 protocol = "usenet",
@@ -487,7 +544,7 @@ fun buildActiveTransfers(
             ?: torrent.name.takeIf { it.isNotBlank() }
             ?: torrent.infoHash
         items.add(
-            ActiveTransferItem(
+            (parseIsoInstant(torrent.addedAt)?.toEpochMilli() ?: 0L) to ActiveTransferItem(
                 key = "torrent:${torrent.id}",
                 id = torrent.id,
                 protocol = "torrent",
@@ -502,13 +559,13 @@ fun buildActiveTransfers(
             ),
         )
     }
-    return items.sortedWith(
-        Comparator<ActiveTransferItem> { a, b ->
-            val left = parseIsoInstant(a.addedAt)?.toEpochMilli() ?: 0L
-            val right = parseIsoInstant(b.addedAt)?.toEpochMilli() ?: 0L
-            left.compareTo(right)
-        }.thenBy { it.key },
+    items.sortWith(
+        Comparator<Pair<Long, ActiveTransferItem>> { a, b ->
+            val cmp = a.first.compareTo(b.first)
+            if (cmp != 0) cmp else a.second.key.compareTo(b.second.key)
+        },
     )
+    return items.map { it.second }
 }
 
 private val ALERT_TITLES = mapOf(

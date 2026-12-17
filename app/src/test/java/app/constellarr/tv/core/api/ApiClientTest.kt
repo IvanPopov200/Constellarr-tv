@@ -247,4 +247,22 @@ class ApiClientTest {
             assertFalse(error.message.contains("ctlr_super_secret"))
         }
     }
+
+    @Test
+    fun `decodes schema mismatch errors lazily with bodyJson attached`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"unexpected":"shape"}"""),
+        )
+        val client = ApiClient(serverUrl = baseUrl(), token = "ctlr_secret")
+        try {
+            client.get<List<Movie>>("/movies")
+            fail("Expected Server ApiError")
+        } catch (error: ApiError) {
+            assertEquals(ApiErrorKind.Server, error.kind)
+            assertEquals(200, error.status)
+            assertTrue(error.bodyJson != null)
+        }
+    }
 }

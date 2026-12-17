@@ -26,12 +26,12 @@ import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,19 +47,10 @@ import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Glow
 import androidx.tv.material3.Surface
-import app.constellarr.tv.core.api.ApiError
-import app.constellarr.tv.core.api.ApiErrorKind
-import app.constellarr.tv.core.api.DownloadJob
-import app.constellarr.tv.core.api.SubtitleJob
 import app.constellarr.tv.core.api.DownloadStorage
 import app.constellarr.tv.core.api.DownloadsApi
 import app.constellarr.tv.core.api.Permissions
-import app.constellarr.tv.core.api.ServerEvent
-import app.constellarr.tv.core.api.TorrentJob
-import app.constellarr.tv.core.api.TransferPolicy
-import app.constellarr.tv.core.api.patchDownloadJobs
-import app.constellarr.tv.core.api.patchTorrentJobs
-import app.constellarr.tv.core.session.SessionManager
+import app.constellarr.tv.core.session.SessionDataStore
 import app.constellarr.tv.core.session.SessionState
 import app.constellarr.tv.core.theme.ConstellarrColors
 import app.constellarr.tv.core.theme.ConstellarrRadius
@@ -83,25 +74,16 @@ import app.constellarr.tv.core.ui.formatBytes
 import app.constellarr.tv.core.ui.formatSpeed
 import app.constellarr.tv.core.ui.resolveArtwork
 import kotlin.math.roundToInt
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 
 private enum class DownloadsTab {
     Queue,
     Finished,
 }
 
-private const val POLL_INTERVAL_MS = 5_000L
-
 @Composable
 fun DownloadsScreen(
     signedIn: SessionState.SignedIn,
-    sessionManager: SessionManager,
+    dataStore: SessionDataStore,
     onOpenMovie: (String) -> Unit,
     onOpenSeries: (String) -> Unit,
 ) {
@@ -125,175 +107,31 @@ fun DownloadsScreen(
         return
     }
 
-    val canReadSubtitles = user?.permissions?.contains(Permissions.SUBTITLES_READ) == true
-    var subtitles by remember(signedIn.connection, canReadSubtitles) { mutableStateOf(emptyList<SubtitleJob>()) }
-    val canReadSettings = user?.permissions?.contains(Permissions.SETTINGS_READ) == true
-    val sseConnected by sessionManager.sseConnected.collectAsState()
-    val scope = rememberCoroutineScope()
-
-    var usenetJobs by remember(signedIn.connection) { mutableStateOf<List<DownloadJob>>(emptyList()) }
-    var torrentJobs by remember(signedIn.connection) { mutableStateOf<List<TorrentJob>>(emptyList()) }
-    var policy by remember(signedIn.connection) { mutableStateOf<TransferPolicy?>(null) }
-    var storage by remember(signedIn.connection, canReadSettings) { mutableStateOf<DownloadStorage?>(null) }
-
-    var loading by remember(signedIn.connection) { mutableStateOf(true) }
-    var loadError by remember(signedIn.connection) { mutableStateOf<String?>(null) }
-    var forbidden by remember(signedIn.connection) { mutableStateOf(false) }
-    var torrentsWarning by remember(signedIn.connection) { mutableStateOf<String?>(null) }
+    val downloadsState by dataStore.downloads.collectAsState()
 
     var selectedTab by remember { mutableStateOf(DownloadsTab.Queue) }
     var selectedTransferKey by remember { mutableStateOf<String?>(null) }
 
-    val reloadSignals = remember(signedIn.connection) { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
-
-    suspend fun fetchAll() {
-        try {
-            coroutineScope {
-                val usenetDeferred = async { runCatching { DownloadsApi.listDownloads(signedIn.api) } }
-                val torrentsDeferred = async { runCatching { DownloadsApi.listTorrents(signedIn.api) } }
-                val subtitleDeferred = if (canReadSubtitles) async {
-                    runCatching { DownloadsApi.activeSubtitles(signedIn.api) }.getOrNull()
-                } else null
-                val policyDeferred = async { runCatching { DownloadsApi.getPolicy(signedIn.api) } }
-                val storageDeferred = if (canReadSettings) {
-                    async { runCatching { DownloadsApi.getStorage(signedIn.api) } }
-                } else {
-                    null
-                }
-
-                val usenetRes = usenetDeferred.await()
-                val torrentsRes = torrentsDeferred.await()
-                val policyRes = policyDeferred.await()
-                subtitles = subtitleDeferred?.await().orEmpty()
-                val storageRes = storageDeferred?.await()
-
-                val usenetErr = usenetRes.exceptionOrNull()
-                if (usenetErr is CancellationException) throw usenetErr
-                val torrentsErr = torrentsRes.exceptionOrNull()
-                if (torrentsErr is CancellationException) throw torrentsErr
-
-                if ((usenetErr as? ApiError)?.kind == ApiErrorKind.Forbidden) {
-                    forbidden = true
-                    loadError = null
-                    loading = false
-                    return@coroutineScope
-                }
-
-                forbidden = false
-                if (usenetRes.isSuccess) {
-                    usenetJobs = usenetRes.getOrThrow()
-                    loadError = null
-                } else {
-                    loadError = usenetErr?.message ?: "Could not load downloads."
-                }
-
-                if (torrentsRes.isSuccess) {
-                    torrentJobs = torrentsRes.getOrThrow()
-                    torrentsWarning = null
-                } else if (usenetRes.isSuccess) {
-                    torrentsWarning = torrentsErr?.message ?: "Could not load torrents."
-                }
-
-                if (policyRes.isSuccess) {
-                    policy = policyRes.getOrThrow()
-                }
-                if (storageRes != null && storageRes.isSuccess) {
-                    storage = storageRes.getOrThrow()
-                }
-                loading = false
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            loadError = e.message ?: "Could not load downloads."
-            loading = false
-        }
+    DisposableEffect(dataStore) {
+        dataStore.setDownloadsScreenActive(true)
+        onDispose { dataStore.setDownloadsScreenActive(false) }
     }
 
-    LaunchedEffect(signedIn.connection, canReadSettings, canReadSubtitles) {
-        fetchAll()
+    LaunchedEffect(dataStore, signedIn.user) {
+        dataStore.ensureDownloadsLoaded(includeExtras = true)
     }
 
-    // Coalesce burst reload requests into sequential refreshes.
-    LaunchedEffect(reloadSignals, canReadSettings, canReadSubtitles) {
-        reloadSignals.collect {
-            fetchAll()
-        }
-    }
-
-    LaunchedEffect(sessionManager, signedIn.connection) {
-        sessionManager.events.collect { event ->
-            when (event) {
-                is ServerEvent.Progress -> {
-                    val progress = event.transfer
-                    val patched = when (progress.topic) {
-                        "downloads", "usenet" -> {
-                            val next = patchDownloadJobs(usenetJobs, progress)
-                            if (next != null) {
-                                usenetJobs = next
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        "torrents", "torrent" -> {
-                            val next = patchTorrentJobs(torrentJobs, progress)
-                            if (next != null) {
-                                torrentJobs = next
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        else -> {
-                            val nextDownloads = patchDownloadJobs(usenetJobs, progress)
-                            if (nextDownloads != null) {
-                                usenetJobs = nextDownloads
-                                true
-                            } else {
-                                val nextTorrents = patchTorrentJobs(torrentJobs, progress)
-                                if (nextTorrents != null) {
-                                    torrentJobs = nextTorrents
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                        }
-                    }
-                    if (!patched) {
-                        reloadSignals.tryEmit(Unit)
-                    }
-                }
-                is ServerEvent.TopicChanged -> {
-                    if (event.topic in setOf("downloads", "torrents", "subtitles")) {
-                        reloadSignals.tryEmit(Unit)
-                    }
-                }
-                ServerEvent.Resync -> reloadSignals.tryEmit(Unit)
-                ServerEvent.AccountChanged, ServerEvent.SignedOut -> Unit
-            }
-        }
-    }
-
-    // Poll every 5s only when SSE is disconnected.
-    LaunchedEffect(signedIn.connection, sseConnected, canReadSettings, canReadSubtitles) {
-        if (sseConnected) return@LaunchedEffect
-        while (isActive) {
-            delay(POLL_INTERVAL_MS)
-            fetchAll()
-        }
-    }
+    val policy = downloadsState.policy
+    val storage = downloadsState.storage
+    val subtitles = downloadsState.subtitles
+    val loading = downloadsState.loading && !downloadsState.loaded
+    val loadError = downloadsState.error
+    val forbidden = downloadsState.forbidden
+    val torrentsWarning = downloadsState.torrentsWarning
 
     val effective = policy?.effective
-    val queue = remember(usenetJobs, torrentJobs, effective?.paused) {
-        buildQueue(
-            jobs = usenetJobs,
-            torrents = torrentJobs,
-            paused = effective?.paused == true,
-        )
-    }
-    val totalSpeed = remember(queue.active) { queue.active.sumOf { it.bytesPerSecond } }
+    val queue = downloadsState.queue
+    val totalSpeed = downloadsState.totalSpeed
     val allTransfers = remember(queue) { queue.attention + queue.active + queue.finished }
     val selectedTransfer = remember(selectedTransferKey, allTransfers) {
         selectedTransferKey?.let { key -> allTransfers.firstOrNull { it.key == key } }
@@ -335,17 +173,16 @@ fun DownloadsScreen(
         }
 
         if (loading) {
-            item(key = "loading") {
+            item(key = "loading", contentType = "loading") {
                 TvSkeletonRows(rowCount = 5)
             }
         } else if (loadError != null && allTransfers.isEmpty()) {
-            item(key = "error") {
+            item(key = "error", contentType = "callout") {
                 TvErrorState(
                     title = "Could not load downloads",
-                    message = loadError.orEmpty(),
+                    message = loadError,
                     onRetry = {
-                        loading = true
-                        scope.launch { fetchAll() }
+                        dataStore.refreshDownloads(silent = false, includeExtras = true)
                     },
                 )
             }
@@ -423,7 +260,7 @@ fun DownloadsScreen(
                         item(key = "attention-header") {
                             TvSectionHeader(title = "Needs attention")
                         }
-                        items(items = queue.attention, key = { it.key }) { transfer ->
+                        items(items = queue.attention, key = { it.key }, contentType = { "transfer" }) { transfer ->
                             TransferCard(
                                 transfer = transfer,
                                 signedIn = signedIn,
@@ -440,7 +277,7 @@ fun DownloadsScreen(
                                 TvSectionHeader(title = "In progress")
                             }
                         }
-                        items(items = queue.active, key = { it.key }) { transfer ->
+                        items(items = queue.active, key = { it.key }, contentType = { "transfer" }) { transfer ->
                             TransferCard(
                                 transfer = transfer,
                                 signedIn = signedIn,
@@ -460,7 +297,7 @@ fun DownloadsScreen(
                         )
                     }
                 } else {
-                    items(items = queue.finished, key = { it.key }) { transfer ->
+                    items(items = queue.finished, key = { it.key }, contentType = { "transfer" }) { transfer ->
                         TransferCard(
                             transfer = transfer,
                             signedIn = signedIn,
@@ -745,7 +582,7 @@ private fun TransferLeadingArt(
                 contentDescription = transfer.title,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
-                placeholder = { PosterFallbackCard(title = link.title, kind = kind, compact = true) },
+                crossfadeMillis = 0,
                 error = { PosterFallbackCard(title = link.title, kind = kind, compact = true) },
             )
         }

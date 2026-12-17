@@ -37,15 +37,18 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -77,6 +80,19 @@ private val FocusBorderWidth = 2.dp
 private const val FocusScale = 1.04f
 private val PosterFallbackBase = Color(0xFF17171B)
 private val PosterFallbackDeep = Color(0xFF0E0E11)
+private val ShapeZero = RoundedCornerShape(0.dp)
+private val ShapeMd = RoundedCornerShape(ConstellarrRadius.Md)
+private val ShapeLg = RoundedCornerShape(ConstellarrRadius.Lg)
+private val ShapeXl = RoundedCornerShape(ConstellarrRadius.Xl)
+private val ShapeFull = RoundedCornerShape(ConstellarrRadius.Full)
+private val WatchCardScrimBrush = Brush.horizontalGradient(
+    colors = listOf(
+        ConstellarrColors.Card.copy(alpha = 0.92f),
+        ConstellarrColors.Card.copy(alpha = 0.80f),
+        ConstellarrColors.Background.copy(alpha = 0.88f),
+    ),
+)
+private val LocalSkeletonAlpha = staticCompositionLocalOf<State<Float>?> { null }
 
 @Composable
 fun TvProgressBar(
@@ -87,7 +103,7 @@ fun TvProgressBar(
 ) {
     val clamped = if (percent.isFinite()) (percent / 100f).coerceIn(0f, 1f) else 0f
     val height = if (flush) 3.dp else 4.dp
-    val shape = if (flush) RoundedCornerShape(0.dp) else RoundedCornerShape(ConstellarrRadius.Full)
+    val shape = if (flush) ShapeZero else ShapeFull
     val fillColor = if (active) ConstellarrColors.Signal else ConstellarrColors.MutedForeground
 
     Box(
@@ -114,7 +130,7 @@ private fun LivePulseDot(
     modifier: Modifier = Modifier,
 ) {
     val transition = rememberInfiniteTransition(label = "live-status-pulse")
-    val alpha by transition.animateFloat(
+    val alphaState = transition.animateFloat(
         initialValue = 0.35f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -123,12 +139,12 @@ private fun LivePulseDot(
         ),
         label = "live-status-alpha",
     )
-    Box(
+    Spacer(
         modifier = modifier
             .size(6.dp)
-            .alpha(alpha)
-            .clip(CircleShape)
-            .background(color),
+            .drawBehind {
+                drawCircle(color = color.copy(alpha = alphaState.value))
+            },
     )
 }
 
@@ -142,9 +158,9 @@ fun TvGlassPill(
     val borderColor = if (highlight) Color(0x3DFFFFFF) else ConstellarrColors.GlassBorder
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(ConstellarrRadius.Full))
+            .clip(ShapeFull)
             .background(background)
-            .border(1.dp, borderColor, RoundedCornerShape(ConstellarrRadius.Full))
+            .border(1.dp, borderColor, ShapeFull)
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -533,9 +549,10 @@ fun TvPosterCard(
     onFocused: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val posterShape = RoundedCornerShape(ConstellarrRadius.Lg)
+    val posterShape = ShapeLg
     val rankGutter = if (rank != null) 28.dp else 0.dp
-    var isFocused by remember { mutableStateOf(false) }
+    // Read focusedState only inside PosterTitle so D-pad navigation skips card recomposition without offscreen FBOs.
+    val focusedState = remember { mutableStateOf(false) }
     val showStatusLine = status != null && !inLibrary
 
     Column(
@@ -573,10 +590,10 @@ fun TvPosterCard(
                     .aspectRatio(2f / 3f)
                     .onFocusChanged { state ->
                         val nowFocused = state.isFocused
-                        if (nowFocused && !isFocused) {
+                        if (nowFocused && !focusedState.value) {
                             onFocused?.invoke()
                         }
-                        isFocused = nowFocused
+                        focusedState.value = nowFocused
                     },
                 shape = ClickableSurfaceDefaults.shape(shape = posterShape),
                 colors = ClickableSurfaceDefaults.colors(
@@ -601,7 +618,6 @@ fun TvPosterCard(
                         contentDescription = title,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
-                        placeholder = { PosterFallbackCard(title = title, kind = kind) },
                         error = { PosterFallbackCard(title = title, kind = kind) },
                     )
 
@@ -653,15 +669,7 @@ fun TvPosterCard(
             modifier = Modifier.padding(start = rankGutter),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(
-                text = title,
-                style = ConstellarrType.Label.copy(
-                    color = if (isFocused) ConstellarrColors.Foreground else ConstellarrColors.Foreground.copy(alpha = 0.88f),
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            PosterTitle(title = title, focusedState = focusedState)
             when {
                 showStatusLine -> {
                     val tint = status.tone.color()
@@ -701,6 +709,23 @@ fun TvPosterCard(
 }
 
 @Composable
+private fun PosterTitle(
+    title: String,
+    focusedState: State<Boolean>,
+) {
+    val focused = focusedState.value
+    Text(
+        text = title,
+        style = ConstellarrType.Label.copy(
+            color = if (focused) ConstellarrColors.Foreground else ConstellarrColors.Foreground.copy(alpha = 0.88f),
+            fontWeight = FontWeight.SemiBold,
+        ),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+@Composable
 fun TvWatchCard(
     title: String,
     detail: String? = null,
@@ -712,9 +737,9 @@ fun TvWatchCard(
     onFocused: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val cardShape = RoundedCornerShape(ConstellarrRadius.Xl)
-    val miniPosterShape = RoundedCornerShape(ConstellarrRadius.Md)
-    var isFocused by remember { mutableStateOf(false) }
+    val cardShape = ShapeXl
+    val miniPosterShape = ShapeMd
+    val wasFocused = remember { BooleanArray(1) }
 
     Surface(
         onClick = onClick,
@@ -723,10 +748,10 @@ fun TvWatchCard(
             .height(114.dp)
             .onFocusChanged { state ->
                 val nowFocused = state.isFocused
-                if (nowFocused && !isFocused) {
+                if (nowFocused && !wasFocused[0]) {
                     onFocused?.invoke()
                 }
-                isFocused = nowFocused
+                wasFocused[0] = nowFocused
             },
         shape = ClickableSurfaceDefaults.shape(shape = cardShape),
         colors = ClickableSurfaceDefaults.colors(
@@ -746,27 +771,19 @@ fun TvWatchCard(
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Soft tinted backdrop wash from the card artwork.
+            // Soft tinted backdrop wash drawn with painter alpha (avoids offscreen GPU saveLayer).
             ConstellarrImage(
                 request = artwork,
                 contentDescription = null,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(0.24f),
+                modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
+                alpha = 0.24f,
+                crossfadeMillis = 0,
             )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                ConstellarrColors.Card.copy(alpha = 0.92f),
-                                ConstellarrColors.Card.copy(alpha = 0.80f),
-                                ConstellarrColors.Background.copy(alpha = 0.88f),
-                            ),
-                        ),
-                    ),
+                    .background(WatchCardScrimBrush),
             )
 
             Row(
@@ -781,6 +798,7 @@ fun TvWatchCard(
                         .width(56.dp)
                         .height(84.dp)
                         .clip(miniPosterShape)
+                        .background(ConstellarrColors.Raised)
                         .border(1.dp, ConstellarrColors.BorderStrong, miniPosterShape),
                 ) {
                     ConstellarrImage(
@@ -788,7 +806,7 @@ fun TvWatchCard(
                         contentDescription = title,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
-                        placeholder = { PosterFallbackCard(title = title, kind = kind, compact = true) },
+                        crossfadeMillis = 0,
                         error = { PosterFallbackCard(title = title, kind = kind, compact = true) },
                     )
                 }
@@ -884,54 +902,51 @@ fun TvHeroBanner(
             ConstellarrImage(
                 request = heroArt,
                 contentDescription = null,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(if (backdrop != null) 0.86f else 0.45f),
+                modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
                 alignment = Alignment.TopCenter,
+                alpha = if (backdrop != null) 0.86f else 0.45f,
             )
         } else {
+            val fallbackHue = kind.hueColor()
+            val fallbackBrush = remember(fallbackHue) {
+                Brush.linearGradient(
+                    colors = listOf(
+                        fallbackHue.copy(alpha = 0.14f),
+                        ConstellarrColors.Card,
+                        ConstellarrColors.Background,
+                    ),
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                kind.hueColor().copy(alpha = 0.14f),
-                                ConstellarrColors.Card,
-                                ConstellarrColors.Background,
-                            ),
-                        ),
-                    ),
+                    .background(fallbackBrush),
             )
         }
 
-        // Left-to-right scrim for 10-foot headline readability.
-        Box(
+        // Combined left-to-right scrim and vertical vignette cached per layout size.
+        Spacer(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
+                .drawWithCache {
+                    val horizontal = Brush.horizontalGradient(
                         0.0f to ConstellarrColors.Background.copy(alpha = 0.92f),
                         0.48f to ConstellarrColors.Background.copy(alpha = 0.64f),
                         0.82f to ConstellarrColors.Background.copy(alpha = 0.18f),
                         1.0f to Color.Transparent,
-                    ),
-                ),
-        )
-
-        // Vertical vignette melting into the #0A0A0B page canvas.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
+                    )
+                    val vertical = Brush.verticalGradient(
                         0.0f to ConstellarrColors.Background.copy(alpha = 0.36f),
                         0.30f to Color.Transparent,
                         0.68f to ConstellarrColors.Background.copy(alpha = 0.72f),
                         1.0f to ConstellarrColors.Background,
-                    ),
-                ),
+                    )
+                    onDrawBehind {
+                        drawRect(brush = horizontal)
+                        drawRect(brush = vertical)
+                    }
+                },
         )
 
         Column(
@@ -1198,12 +1213,9 @@ fun TvErrorState(
 }
 
 @Composable
-fun TvSkeletonBox(
-    modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(ConstellarrRadius.Md),
-) {
+private fun rememberSkeletonAlpha(): State<Float> {
     val transition = rememberInfiniteTransition(label = "skeleton-pulse")
-    val alpha by transition.animateFloat(
+    return transition.animateFloat(
         initialValue = 0.35f,
         targetValue = 0.75f,
         animationSpec = infiniteRepeatable(
@@ -1212,10 +1224,30 @@ fun TvSkeletonBox(
         ),
         label = "skeleton-alpha",
     )
-    Box(
+}
+
+@Composable
+private fun ProvideSharedSkeletonAlpha(content: @Composable () -> Unit) {
+    if (LocalSkeletonAlpha.current != null) {
+        content()
+        return
+    }
+    val alphaState = rememberSkeletonAlpha()
+    CompositionLocalProvider(LocalSkeletonAlpha provides alphaState, content = content)
+}
+
+@Composable
+fun TvSkeletonBox(
+    modifier: Modifier = Modifier,
+    shape: Shape = ShapeMd,
+) {
+    val alphaState = LocalSkeletonAlpha.current ?: rememberSkeletonAlpha()
+    Spacer(
         modifier = modifier
             .clip(shape)
-            .background(ConstellarrColors.Raised.copy(alpha = alpha)),
+            .drawBehind {
+                drawRect(color = ConstellarrColors.Raised.copy(alpha = alphaState.value))
+            },
     )
 }
 
@@ -1226,43 +1258,45 @@ fun TvSkeletonPosterRail(
     itemCount: Int = 6,
     posterWidth: Dp = 156.dp,
 ) {
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-    ) {
-        TvSkeletonBox(
-            modifier = Modifier
-                .padding(horizontal = ConstellarrSpace.OverscanHorizontal)
-                .width(titleWidth)
-                .height(20.dp),
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = ConstellarrSpace.OverscanHorizontal),
-            horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Lg),
+    ProvideSharedSkeletonAlpha {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
         ) {
-            repeat(itemCount) {
-                Column(
-                    modifier = Modifier.width(posterWidth),
-                    verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-                ) {
-                    TvSkeletonBox(
-                        modifier = Modifier
-                            .width(posterWidth)
-                            .aspectRatio(2f / 3f),
-                        shape = RoundedCornerShape(ConstellarrRadius.Lg),
-                    )
-                    TvSkeletonBox(
-                        modifier = Modifier
-                            .fillMaxWidth(0.78f)
-                            .height(14.dp),
-                    )
-                    TvSkeletonBox(
-                        modifier = Modifier
-                            .fillMaxWidth(0.45f)
-                            .height(12.dp),
-                    )
+            TvSkeletonBox(
+                modifier = Modifier
+                    .padding(horizontal = ConstellarrSpace.OverscanHorizontal)
+                    .width(titleWidth)
+                    .height(20.dp),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = ConstellarrSpace.OverscanHorizontal),
+                horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Lg),
+            ) {
+                repeat(itemCount) {
+                    Column(
+                        modifier = Modifier.width(posterWidth),
+                        verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
+                    ) {
+                        TvSkeletonBox(
+                            modifier = Modifier
+                                .width(posterWidth)
+                                .aspectRatio(2f / 3f),
+                            shape = ShapeLg,
+                        )
+                        TvSkeletonBox(
+                            modifier = Modifier
+                                .fillMaxWidth(0.78f)
+                                .height(14.dp),
+                        )
+                        TvSkeletonBox(
+                            modifier = Modifier
+                                .fillMaxWidth(0.45f)
+                                .height(12.dp),
+                        )
+                    }
                 }
             }
         }
@@ -1274,46 +1308,48 @@ fun TvSkeletonRows(
     rowCount: Int = 4,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-    ) {
-        repeat(rowCount) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(ConstellarrRadius.Lg))
-                    .background(ConstellarrColors.Card)
-                    .border(1.dp, ConstellarrColors.Border, RoundedCornerShape(ConstellarrRadius.Lg))
-                    .padding(ConstellarrSpace.Lg),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Lg),
-            ) {
-                TvSkeletonBox(
+    ProvideSharedSkeletonAlpha {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
+        ) {
+            repeat(rowCount) {
+                Row(
                     modifier = Modifier
-                        .width(48.dp)
-                        .height(64.dp),
-                )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
+                        .fillMaxWidth()
+                        .clip(ShapeLg)
+                        .background(ConstellarrColors.Card)
+                        .border(1.dp, ConstellarrColors.Border, ShapeLg)
+                        .padding(ConstellarrSpace.Lg),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Lg),
                 ) {
                     TvSkeletonBox(
                         modifier = Modifier
-                            .fillMaxWidth(0.55f)
-                            .height(16.dp),
+                            .width(48.dp)
+                            .height(64.dp),
                     )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
+                    ) {
+                        TvSkeletonBox(
+                            modifier = Modifier
+                                .fillMaxWidth(0.55f)
+                                .height(16.dp),
+                        )
+                        TvSkeletonBox(
+                            modifier = Modifier
+                                .fillMaxWidth(0.35f)
+                                .height(12.dp),
+                        )
+                    }
                     TvSkeletonBox(
                         modifier = Modifier
-                            .fillMaxWidth(0.35f)
-                            .height(12.dp),
+                            .width(88.dp)
+                            .height(14.dp),
                     )
                 }
-                TvSkeletonBox(
-                    modifier = Modifier
-                        .width(88.dp)
-                        .height(14.dp),
-                )
             }
         }
     }
@@ -1325,20 +1361,22 @@ fun TvLoadingSkeleton(
     showHero: Boolean = true,
     railCount: Int = 2,
 ) {
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Xl),
-    ) {
-        if (showHero) {
-            TvSkeletonBox(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(300.dp),
-                shape = RoundedCornerShape(0.dp),
-            )
-        }
-        repeat(railCount) {
-            TvSkeletonPosterRail()
+    ProvideSharedSkeletonAlpha {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Xl),
+        ) {
+            if (showHero) {
+                TvSkeletonBox(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp),
+                    shape = ShapeZero,
+                )
+            }
+            repeat(railCount) {
+                TvSkeletonPosterRail()
+            }
         }
     }
 }

@@ -325,7 +325,7 @@ fun SeriesDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        items(seasons, key = { "season:${it.season}" }) { group ->
+                        items(seasons, key = { "season:${it.season}" }, contentType = { "chip" }) { group ->
                             TvFilterChip(
                                 label = seasonLabel(group.season),
                                 selected = group.season == activeSeasonNumber,
@@ -350,7 +350,7 @@ fun SeriesDetailScreen(
                             modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal))
                     }
                 }
-                items(activeSeasonGroup.episodes, key = { "ep:${it.id}" }) { episode ->
+                items(activeSeasonGroup.episodes, key = { "ep:${it.id}" }, contentType = { "episode" }) { episode ->
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier
                         .padding(horizontal = ConstellarrSpace.OverscanHorizontal)) {
                     EpisodeRowItem(

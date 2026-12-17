@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.saveable.rememberSaveable
 import app.constellarr.tv.core.api.ExploreRow
-import app.constellarr.tv.core.api.Tailored
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
@@ -44,9 +43,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import app.constellarr.tv.core.api.DiscoveryApi
-import app.constellarr.tv.core.api.ExploreResponse
 import app.constellarr.tv.core.api.Permissions
-import app.constellarr.tv.core.session.SessionManager
+import app.constellarr.tv.core.session.SessionDataStore
 import app.constellarr.tv.core.session.SessionState
 import app.constellarr.tv.core.theme.ConstellarrColors
 import app.constellarr.tv.core.theme.ConstellarrSpace
@@ -67,7 +65,7 @@ import kotlinx.coroutines.CancellationException
 @Composable
 fun ExploreScreen(
     signedIn: SessionState.SignedIn,
-    sessionManager: SessionManager,
+    dataStore: SessionDataStore,
     onOpenMovie: (String) -> Unit,
     onOpenSeries: (String) -> Unit,
     onOpenExploreTitle: (String, Int) -> Unit,
@@ -94,11 +92,12 @@ fun ExploreScreen(
         return
     }
 
-    val region = remember { DiscoveryApi.deviceRegion() }
-    var data by remember(signedIn.connection) { mutableStateOf<ExploreResponse?>(null) }
-    var loading by remember(signedIn.connection) { mutableStateOf(true) }
-    var error by remember(signedIn.connection) { mutableStateOf<Throwable?>(null) }
-    var reloadTick by remember { mutableIntStateOf(0) }
+    val exploreState by dataStore.explore.collectAsState()
+    val data = exploreState.response
+    val loading = exploreState.loading || (!exploreState.loaded && exploreState.error == null)
+    val error = exploreState.error
+    val tailored = exploreState.tailored
+
     var filter by rememberSaveable { mutableStateOf(ExploreKindFilter.All) }
     var heroIndex by rememberSaveable { mutableIntStateOf(0) }
     var genre by rememberSaveable { mutableStateOf("") }
@@ -108,7 +107,6 @@ fun ExploreScreen(
     val term = query.trim()
     var results by remember(signedIn.api, term) { mutableStateOf<ExploreRow?>(null) }
     var searchError by remember(signedIn.api, term) { mutableStateOf<String?>(null) }
-    var tailored by remember(signedIn.api) { mutableStateOf<Tailored?>(null) }
 
     LaunchedEffect(signedIn.api, term) {
         if (term.isEmpty()) return@LaunchedEffect
@@ -123,55 +121,11 @@ fun ExploreScreen(
     }
 
     val canPersonalize = signedIn.hasPermission(Permissions.LIBRARY_READ)
-    LaunchedEffect(signedIn.api, reloadTick, canPersonalize) {
-        if (!canPersonalize) {
-            tailored = null
-            return@LaunchedEffect
-        }
-        try {
-            repeat(20) {
-                val response = DiscoveryApi.tailored(signedIn.api)
-                tailored = response
-                if (!response.refreshing) return@LaunchedEffect
-                delay(5_000)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            tailored = null // Optional on older servers and restricted accounts.
-        }
+    LaunchedEffect(dataStore, signedIn.user) {
+        dataStore.ensureExploreLoaded()
     }
-
-    LaunchedEffect(signedIn.connection, region, reloadTick) {
-        val initial = data == null
-        if (initial) loading = true
-        try {
-            data = DiscoveryApi.getExplore(signedIn.api, region)
-            error = null
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            if (data == null) error = e
-        } finally {
-            loading = false
-        }
-    }
-
-    val sseConnected by sessionManager.sseConnected.collectAsState()
-    LaunchedEffect(signedIn.connection, sessionManager) {
-        sessionManager.events.collect { event ->
-            if (shouldRefreshExplore(event)) {
-                reloadTick++
-            }
-        }
-    }
-
-    LaunchedEffect(signedIn.connection, sseConnected) {
-        if (sseConnected) return@LaunchedEffect
-        while (true) {
-            kotlinx.coroutines.delay(30_000L)
-            reloadTick++
-        }
+    LaunchedEffect(dataStore, signedIn.user, canPersonalize) {
+        dataStore.ensureTailoredLoaded()
     }
 
     if (editing) {
@@ -255,10 +209,10 @@ fun ExploreScreen(
             ) {
                 TvErrorState(
                     title = "Could not load Explore",
-                    message = describeApiError(error!!),
+                    message = describeApiError(error),
                     onRetry = {
-                        error = null
-                        reloadTick++
+                        dataStore.refreshExplore(silent = false)
+                        dataStore.refreshTailored()
                     },
                 )
             }
@@ -288,7 +242,7 @@ fun ExploreScreen(
             ) {
                 if (featured.isNotEmpty()) {
                     val active = featured[activeHeroIndex]
-                    item(key = "explore-hero") {
+                    item(key = "explore-hero", contentType = "hero") {
                         val meta = listOfNotNull(
                             active.year?.takeIf { it > 0 }?.toString(),
                             if (active.mediaType == "movie") "Movie" else "Series",
@@ -357,7 +311,7 @@ fun ExploreScreen(
                     }
                 }
 
-                item(key = "explore-controls") {
+                item(key = "explore-controls", contentType = "controls") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -392,7 +346,7 @@ fun ExploreScreen(
                     }
                 }
 
-                item(key = "explore-query") {
+                item(key = "explore-query", contentType = "search-bar") {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = ConstellarrSpace.OverscanHorizontal),
                         horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
@@ -405,12 +359,12 @@ fun ExploreScreen(
                         if (term.isNotEmpty()) TvSecondaryButton("Clear", { query = ""; genre = "" })
                     }
                 }
-                if (genres.isNotEmpty()) item(key = "genres") {
+                if (genres.isNotEmpty()) item(key = "genres", contentType = "genre-chips") {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = ConstellarrSpace.OverscanHorizontal),
                         horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
                     ) {
-                        items(listOf("") + genres, key = { it }) { name ->
+                        items(listOf("") + genres, key = { it }, contentType = { "chip" }) { name ->
                             TvFilterChip(name.ifBlank { "All genres" }, genre == name, onClick = { genre = name })
                         }
                     }
@@ -444,6 +398,7 @@ fun ExploreScreen(
                     itemsIndexed(
                         items = filteredRows,
                         key = { _, row -> "rail-${row.id}" },
+                        contentType = { _, _ -> "poster-rail" },
                     ) { _, row ->
                         val ranked = row.id == "trending-week"
                         val cards = if (ranked) row.cards.take(10) else row.cards
@@ -451,19 +406,23 @@ fun ExploreScreen(
                             itemsIndexed(
                                 items = cards,
                                 key = { _, card -> "${row.id}-${card.mediaType}-${card.tmdbId}" },
+                                contentType = { _, _ -> if (ranked) "ranked-poster" else "poster-card" },
                             ) { cardIndex, card ->
                                 val subtitle = card.year?.takeIf { it > 0 }?.toString()
                                     ?: if (card.mediaType == "movie") "Movie" else "Series"
                                 val key = "${row.id}-${card.mediaType}-${card.tmdbId}"
-                                val focus = remember { FocusRequester() }
-                                LaunchedEffect(Unit) {
-                                    if (returnToPoster == key) {
+                                val cardModifier = if (returnToPoster == key) {
+                                    val focus = remember(key) { FocusRequester() }
+                                    LaunchedEffect(key) {
                                         focus.requestFocus()
                                         returnToPoster = null
                                     }
+                                    Modifier.focusRequester(focus)
+                                } else {
+                                    Modifier
                                 }
                                 TvPosterCard(
-                                    modifier = Modifier.focusRequester(focus),
+                                    modifier = cardModifier,
                                     title = card.title,
                                     subtitle = if (row.id == "for-you") card.overview else subtitle,
                                     artwork = resolveArtwork(serverUrl, token, card.poster, 320),

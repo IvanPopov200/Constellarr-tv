@@ -1,6 +1,7 @@
 package app.constellarr.tv.player
 
 import android.content.Context
+import android.os.Process
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,7 +22,12 @@ object VlcFontCache {
     fun warmUp(context: Context) {
         if (!started.compareAndSet(false, true)) return
         val appContext = context.applicationContext
-        thread(name = "vlc-font-cache", isDaemon = true) {
+        thread(name = "vlc-font-cache", isDaemon = true, priority = Thread.MIN_PRIORITY) {
+            try {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            } catch (_: Throwable) {
+                // Ignored outside Android runtime (e.g. JVM unit tests).
+            }
             try {
                 val libVlc = LibVLC(appContext, arrayListOf())
                 try {

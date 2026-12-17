@@ -427,6 +427,7 @@ fun ExploreTitleScreen(
                                 items(
                                     items = view.people,
                                     key = { "${it.id}-${it.role}-${it.name}" },
+                                    contentType = { "person" },
                                 ) { person ->
                                     PersonCard(
                                         person = person,
@@ -463,11 +464,13 @@ fun ExploreTitleScreen(
                         items(
                             items = nonEmptyRelated,
                             key = { "related-${it.id}" },
+                            contentType = { "poster-rail" },
                         ) { row ->
                             TvMediaRail(title = row.title) {
                                 items(
                                     items = row.cards,
                                     key = { "${row.id}-${it.mediaType}-${it.tmdbId}" },
+                                    contentType = { "poster-card" },
                                 ) { relCard ->
                                     val subtitle = relCard.year?.takeIf { it > 0 }?.toString()
                                         ?: if (relCard.mediaType == "movie") "Movie" else "Series"
@@ -569,14 +572,6 @@ private fun PersonCard(
                 contentDescription = person.name,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
-                placeholder = {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = initials,
-                            style = ConstellarrType.Heading.copy(color = ConstellarrColors.MutedForeground),
-                        )
-                    }
-                },
                 error = {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(

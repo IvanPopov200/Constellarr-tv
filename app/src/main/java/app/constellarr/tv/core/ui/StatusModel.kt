@@ -1,5 +1,6 @@
 package app.constellarr.tv.core.ui
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import app.constellarr.tv.core.theme.ConstellarrColors
 import java.util.Locale
@@ -35,6 +36,7 @@ fun StatusTone.color(): Color = when (this) {
     StatusTone.Faint -> ConstellarrColors.FaintForeground
 }
 
+@Immutable
 data class StatusModel(
     val label: String,
     val tone: StatusTone,

@@ -61,6 +61,7 @@ data class LibraryCardItem(
     val rating: Double?,
     val jobId: String? = null,
     val progress: Double? = null,
+    val addedAtEpochMillis: Long? = parseIsoInstant(addedAt)?.toEpochMilli(),
 )
 
 data class SeasonGroup(
@@ -256,17 +257,35 @@ fun matchesFilter(state: TitleState, filter: LibraryStatusFilter): Boolean = whe
     LibraryStatusFilter.Unmonitored -> state == TitleState.Unmonitored
 }
 
-fun countByFilter(items: List<LibraryCardItem>): Map<LibraryStatusFilter, Int> =
-    LibraryStatusFilter.entries.associateWith { filter ->
-        if (filter == LibraryStatusFilter.All) items.size else items.count { matchesFilter(it.state, filter) }
+fun countByFilter(items: List<LibraryCardItem>): Map<LibraryStatusFilter, Int> {
+    var downloaded = 0
+    var missing = 0
+    var downloading = 0
+    var unmonitored = 0
+    for (item in items) {
+        when (item.state) {
+            TitleState.Downloaded, TitleState.Upgrade -> downloaded++
+            TitleState.Missing, TitleState.Failed -> missing++
+            TitleState.Downloading, TitleState.Importing, TitleState.Paused -> downloading++
+            TitleState.Unmonitored -> unmonitored++
+            TitleState.Soon -> Unit
+        }
     }
+    return mapOf(
+        LibraryStatusFilter.All to items.size,
+        LibraryStatusFilter.Downloaded to downloaded,
+        LibraryStatusFilter.Missing to missing,
+        LibraryStatusFilter.Downloading to downloading,
+        LibraryStatusFilter.Unmonitored to unmonitored,
+    )
+}
 
 fun filterAndSortLibrary(
     items: List<LibraryCardItem>,
     filter: LibraryStatusFilter,
     sort: LibrarySort,
 ): List<LibraryCardItem> {
-    val filtered = items.filter { matchesFilter(it.state, filter) }
+    val filtered = if (filter == LibraryStatusFilter.All) items else items.filter { matchesFilter(it.state, filter) }
     val titleComparator = Comparator<LibraryCardItem> { a, b ->
         a.title.compareTo(b.title, ignoreCase = true)
     }
@@ -274,9 +293,7 @@ fun filterAndSortLibrary(
         LibrarySort.Title -> filtered.sortedWith(titleComparator)
         LibrarySort.RecentlyAdded -> filtered.sortedWith(
             Comparator<LibraryCardItem> { a, b ->
-                val left = parseIsoInstant(a.addedAt)?.toEpochMilli()
-                val right = parseIsoInstant(b.addedAt)?.toEpochMilli()
-                compareNullableDescending(left, right)
+                compareNullableDescending(a.addedAtEpochMillis, b.addedAtEpochMillis)
             }.thenComparing(titleComparator),
         )
 

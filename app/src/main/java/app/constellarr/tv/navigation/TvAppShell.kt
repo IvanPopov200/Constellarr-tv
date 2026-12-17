@@ -1,6 +1,12 @@
 package app.constellarr.tv.navigation
 
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
@@ -8,6 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,29 +34,44 @@ import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.font.FontWeight
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
-import kotlinx.coroutines.flow.first
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -60,10 +83,10 @@ import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Glow
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
-import app.constellarr.tv.core.api.DownloadsApi
 import app.constellarr.tv.core.api.Permissions
 import app.constellarr.tv.core.api.PlaybackTarget
-import app.constellarr.tv.core.api.ServerEvent
+import app.constellarr.tv.core.session.DownloadsCacheState
+import app.constellarr.tv.core.session.SessionDataStore
 import app.constellarr.tv.core.session.SessionManager
 import app.constellarr.tv.core.session.SessionState
 import app.constellarr.tv.core.theme.ConstellarrColors
@@ -84,10 +107,9 @@ import app.constellarr.tv.feature.onboarding.AccountScreen
 import app.constellarr.tv.feature.onboarding.ConnectScreen
 import app.constellarr.tv.feature.player.PlayerScreen
 import app.constellarr.tv.feature.search.SearchScreen
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 
 private enum class TopDestination(
     val label: String,
@@ -101,7 +123,28 @@ private enum class TopDestination(
     Downloads("Downloads", Icons.Rounded.Download, DownloadsRoute),
 }
 
-private val ACTIVE_DOWNLOAD_STATES = setOf("queued", "downloading", "verifying", "repairing", "extracting", "metadata", "checking")
+private val CollapsedRailWidth = 72.dp
+private val ExpandedRailWidth = 232.dp
+private val ExpandedRailInnerItemWidth = ExpandedRailWidth - (ConstellarrSpace.Md * 2) - 1.dp
+private val RailItemShape = RoundedCornerShape(ConstellarrRadius.Md)
+private val RailSelectedContainer = Color.White.copy(alpha = 0.08f)
+private const val RAIL_ANIM_MS = 150
+private const val DETAIL_ENTER_MS = 100
+private const val DETAIL_EXIT_MS = 80
+
+private class FocusHandoffTracker {
+    var pendingContentFocus: Boolean = false
+    var contentHasFocus: Boolean = false
+}
+
+private fun NavDestination?.isTopLevelRailRoute(): Boolean =
+    this == null ||
+        hasRoute<HomeRoute>() ||
+        hasRoute<LibraryRoute>() ||
+        hasRoute<SearchRoute>() ||
+        hasRoute<ExploreRoute>() ||
+        hasRoute<DownloadsRoute>() ||
+        hasRoute<AccountRoute>()
 
 @Composable
 fun ConstellarrTvRoot(
@@ -110,7 +153,6 @@ fun ConstellarrTvRoot(
     onAudioPassthroughChange: (Boolean) -> Unit,
 ) {
     val sessionState by sessionManager.state.collectAsState()
-    val sseConnected by sessionManager.sseConnected.collectAsState()
 
     Box(
         modifier = Modifier
@@ -141,7 +183,6 @@ fun ConstellarrTvRoot(
                 SignedInShell(
                     signedIn = state,
                     sessionManager = sessionManager,
-                    sseConnected = sseConnected,
                     audioPassthrough = audioPassthrough,
                     onAudioPassthroughChange = onAudioPassthroughChange,
                 )
@@ -154,7 +195,6 @@ fun ConstellarrTvRoot(
 private fun SignedInShell(
     signedIn: SessionState.SignedIn,
     sessionManager: SessionManager,
-    sseConnected: Boolean,
     audioPassthrough: Boolean,
     onAudioPassthroughChange: (Boolean) -> Unit,
 ) {
@@ -163,17 +203,37 @@ private fun SignedInShell(
     val currentDestination = backStackEntry?.destination
     val contentFocusRequester = remember { FocusRequester() }
     var contentFocusNonce by remember { mutableIntStateOf(0) }
-    var pendingContentFocus by remember { mutableStateOf(false) }
-    var contentHasFocus by remember { mutableStateOf(false) }
+    val focusTracker = remember { FocusHandoffTracker() }
+    val shellScope = rememberCoroutineScope()
+
+    val dataStore = remember(signedIn.connection) {
+        SessionDataStore(
+            api = signedIn.api,
+            events = sessionManager.events,
+            sseConnected = sessionManager.sseConnected,
+            parentScope = shellScope,
+            initialUser = signedIn.user,
+        )
+    }
+    // Keep permissions visible synchronously before child LaunchedEffects run.
+    dataStore.setUser(signedIn.user)
+
+    LaunchedEffect(dataStore, signedIn.user) {
+        dataStore.updateUser(signedIn.user)
+    }
+
+    DisposableEffect(dataStore) {
+        onDispose { dataStore.close() }
+    }
 
     LaunchedEffect(contentFocusNonce, backStackEntry) {
-        if (!pendingContentFocus) return@LaunchedEffect
-        // The outgoing screen can still accept focus until its transition finishes.
+        if (!focusTracker.pendingContentFocus) return@LaunchedEffect
+        // Wait for the incoming route to become active before requesting focus.
         backStackEntry?.lifecycle?.currentStateFlow?.first { it == Lifecycle.State.RESUMED }
         withFrameNanos { }
-        repeat(20) {
-            if (!pendingContentFocus || contentHasFocus) {
-                pendingContentFocus = false
+        repeat(24) { attempt ->
+            if (!focusTracker.pendingContentFocus || focusTracker.contentHasFocus) {
+                focusTracker.pendingContentFocus = false
                 return@LaunchedEffect
             }
             val focused = try {
@@ -182,69 +242,25 @@ private fun SignedInShell(
                 false
             }
             if (focused) {
-                pendingContentFocus = false
+                focusTracker.pendingContentFocus = false
                 return@LaunchedEffect
             }
-            delay(100L)
+            if (attempt < 4) {
+                withFrameNanos { }
+            } else {
+                delay(40L)
+            }
         }
-        pendingContentFocus = false
+        focusTracker.pendingContentFocus = false
     }
 
-    val showRail = currentDestination == null ||
-        currentDestination.hasRoute<HomeRoute>() ||
-        currentDestination.hasRoute<LibraryRoute>() ||
-        currentDestination.hasRoute<SearchRoute>() ||
-        currentDestination.hasRoute<ExploreRoute>() ||
-        currentDestination.hasRoute<DownloadsRoute>() ||
-        currentDestination.hasRoute<AccountRoute>()
+    val showRail = currentDestination.isTopLevelRailRoute()
 
     val canExplore = signedIn.user == null ||
         sessionManager.can(Permissions.LIBRARY_READ) ||
         sessionManager.can(Permissions.REQUESTS_READ) ||
         sessionManager.can(Permissions.REQUESTS_WRITE)
     val canDownloads = signedIn.user == null || sessionManager.can(Permissions.DOWNLOADS_READ)
-
-    var activeDownloadCount by remember(signedIn.connection) { mutableIntStateOf(0) }
-    var badgeReloadTick by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(signedIn.connection, signedIn.user, canDownloads, badgeReloadTick) {
-        if (signedIn.user == null || !canDownloads) {
-            activeDownloadCount = 0
-            return@LaunchedEffect
-        }
-        try {
-            val (usenet, torrents) = coroutineScope {
-                val u = async { DownloadsApi.listDownloads(signedIn.api) }
-                val t = async { DownloadsApi.listTorrents(signedIn.api) }
-                u.await() to t.await()
-            }
-            activeDownloadCount = usenet.count { it.status in ACTIVE_DOWNLOAD_STATES } +
-                torrents.count { it.status in ACTIVE_DOWNLOAD_STATES }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            // Badge is advisory; keep last count on transient failures.
-        }
-    }
-
-    LaunchedEffect(signedIn.connection, canDownloads) {
-        if (!canDownloads) return@LaunchedEffect
-        sessionManager.events.collect { event ->
-            if (event is ServerEvent.Resync ||
-                (event is ServerEvent.TopicChanged && (event.topic == "downloads" || event.topic == "torrents"))
-            ) {
-                badgeReloadTick++
-            }
-        }
-    }
-
-    LaunchedEffect(signedIn.connection, signedIn.user, canDownloads, sseConnected) {
-        if (sseConnected || signedIn.user == null || !canDownloads) return@LaunchedEffect
-        while (true) {
-            delay(15_000L)
-            badgeReloadTick++
-        }
-    }
 
     val visibleDestinations = remember(canExplore, canDownloads) {
         buildList {
@@ -275,47 +291,17 @@ private fun SignedInShell(
         }
     }
 
-    Row(modifier = Modifier.fillMaxSize()) {
-        if (showRail) {
-            TvNavigationRail(
-                destinations = visibleDestinations,
-                selectedRoute = { dest ->
-                    when (dest) {
-                        TopDestination.Search -> currentDestination?.hasRoute<SearchRoute>() == true
-                        TopDestination.Home -> currentDestination == null || currentDestination.hasRoute<HomeRoute>()
-                        TopDestination.Library -> currentDestination?.hasRoute<LibraryRoute>() == true
-                        TopDestination.Explore -> currentDestination?.hasRoute<ExploreRoute>() == true
-                        TopDestination.Downloads -> currentDestination?.hasRoute<DownloadsRoute>() == true
-                    }
-                },
-                downloadsBadgeCount = activeDownloadCount,
-                accountSelected = currentDestination?.hasRoute<AccountRoute>() == true,
-                accountLabel = signedIn.user?.name?.takeIf { it.isNotBlank() } ?: "Account",
-                sseConnected = sseConnected,
-                onSelectDestination = { dest ->
-                    navigateTop(dest.route)
-                    pendingContentFocus = true
-                    contentFocusNonce++
-                },
-                onSelectAccount = {
-                    navigateTop(AccountRoute)
-                    pendingContentFocus = true
-                    contentFocusNonce++
-                },
-                onRailItemFocused = {
-                    pendingContentFocus = false
-                },
-            )
-        }
-
+    // Overlay layout: content stays at a fixed start inset (CollapsedRailWidth) so expanding
+    // or collapsing the navigation rail never resizes or relayouts the active screen.
+    Box(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
+                .fillMaxSize()
+                .padding(start = if (showRail) CollapsedRailWidth else 0.dp)
                 .focusRequester(contentFocusRequester)
                 .onFocusChanged { state ->
-                    contentHasFocus = state.hasFocus
-                    if (state.hasFocus) pendingContentFocus = false
+                    focusTracker.contentHasFocus = state.hasFocus
+                    if (state.hasFocus) focusTracker.pendingContentFocus = false
                 }
                 .focusGroup(),
         ) {
@@ -323,11 +309,40 @@ private fun SignedInShell(
                 navController = navController,
                 startDestination = HomeRoute,
                 modifier = Modifier.fillMaxSize(),
+                enterTransition = {
+                    if (initialState.destination.isTopLevelRailRoute() && targetState.destination.isTopLevelRailRoute()) {
+                        EnterTransition.None
+                    } else {
+                        fadeIn(animationSpec = tween(durationMillis = DETAIL_ENTER_MS))
+                    }
+                },
+                exitTransition = {
+                    if (initialState.destination.isTopLevelRailRoute() && targetState.destination.isTopLevelRailRoute()) {
+                        ExitTransition.None
+                    } else {
+                        fadeOut(animationSpec = tween(durationMillis = DETAIL_EXIT_MS))
+                    }
+                },
+                popEnterTransition = {
+                    if (initialState.destination.isTopLevelRailRoute() && targetState.destination.isTopLevelRailRoute()) {
+                        EnterTransition.None
+                    } else {
+                        fadeIn(animationSpec = tween(durationMillis = DETAIL_ENTER_MS))
+                    }
+                },
+                popExitTransition = {
+                    if (initialState.destination.isTopLevelRailRoute() && targetState.destination.isTopLevelRailRoute()) {
+                        ExitTransition.None
+                    } else {
+                        fadeOut(animationSpec = tween(durationMillis = DETAIL_EXIT_MS))
+                    }
+                },
             ) {
                 composable<HomeRoute> {
                     HomeScreen(
                         signedIn = signedIn,
                         sessionManager = sessionManager,
+                        dataStore = dataStore,
                         onPlay = ::openPlayer,
                         onOpenMovie = { navController.navigate(MovieDetailRoute(it)) },
                         onOpenSeries = { navController.navigate(SeriesDetailRoute(it)) },
@@ -344,6 +359,7 @@ private fun SignedInShell(
                     LibraryScreen(
                         signedIn = signedIn,
                         sessionManager = sessionManager,
+                        dataStore = dataStore,
                         onOpenMovie = { navController.navigate(MovieDetailRoute(it)) },
                         onOpenSeries = { navController.navigate(SeriesDetailRoute(it)) },
                     )
@@ -352,7 +368,7 @@ private fun SignedInShell(
                 composable<SearchRoute> {
                     SearchScreen(
                         signedIn = signedIn,
-                        sessionManager = sessionManager,
+                        dataStore = dataStore,
                         onOpenMovie = { navController.navigate(MovieDetailRoute(it)) },
                         onOpenSeries = { navController.navigate(SeriesDetailRoute(it)) },
                         onOpenExploreTitle = { type, tmdbId ->
@@ -364,7 +380,7 @@ private fun SignedInShell(
                 composable<ExploreRoute> {
                     ExploreScreen(
                         signedIn = signedIn,
-                        sessionManager = sessionManager,
+                        dataStore = dataStore,
                         onOpenMovie = { navController.navigate(MovieDetailRoute(it)) },
                         onOpenSeries = { navController.navigate(SeriesDetailRoute(it)) },
                         onOpenExploreTitle = { type, tmdbId ->
@@ -377,13 +393,14 @@ private fun SignedInShell(
                 composable<DownloadsRoute> {
                     DownloadsScreen(
                         signedIn = signedIn,
-                        sessionManager = sessionManager,
+                        dataStore = dataStore,
                         onOpenMovie = { navController.navigate(MovieDetailRoute(it)) },
                         onOpenSeries = { navController.navigate(SeriesDetailRoute(it)) },
                     )
                 }
 
                 composable<AccountRoute> {
+                    val sseConnected by sessionManager.sseConnected.collectAsState()
                     AccountScreen(
                         sessionManager = sessionManager,
                         signedIn = signedIn,
@@ -472,98 +489,212 @@ private fun SignedInShell(
                 }
             }
         }
+
+        if (showRail) {
+            val selectedDestination = when {
+                currentDestination?.hasRoute<SearchRoute>() == true -> TopDestination.Search
+                currentDestination?.hasRoute<LibraryRoute>() == true -> TopDestination.Library
+                currentDestination?.hasRoute<ExploreRoute>() == true -> TopDestination.Explore
+                currentDestination?.hasRoute<DownloadsRoute>() == true -> TopDestination.Downloads
+                currentDestination?.hasRoute<AccountRoute>() == true -> null
+                else -> TopDestination.Home
+            }
+            TvNavigationRailOverlay(
+                destinations = visibleDestinations,
+                selectedDestination = selectedDestination,
+                downloadsStateFlow = dataStore.downloads,
+                sseConnectedFlow = sessionManager.sseConnected,
+                accountSelected = currentDestination?.hasRoute<AccountRoute>() == true,
+                accountLabel = signedIn.user?.name?.takeIf { it.isNotBlank() } ?: "Account",
+                onSelectDestination = { dest ->
+                    navigateTop(dest.route)
+                    focusTracker.pendingContentFocus = true
+                    contentFocusNonce++
+                },
+                onSelectAccount = {
+                    navigateTop(AccountRoute)
+                    focusTracker.pendingContentFocus = true
+                    contentFocusNonce++
+                },
+                onRailItemFocused = {
+                    focusTracker.pendingContentFocus = false
+                },
+                onExitRailRight = {
+                    focusTracker.pendingContentFocus = false
+                    try {
+                        contentFocusRequester.requestFocus()
+                    } catch (_: IllegalStateException) {
+                        false
+                    }
+                },
+            )
+        }
     }
 }
 
 @Composable
-private fun TvNavigationRail(
+private fun TvNavigationRailOverlay(
     destinations: List<TopDestination>,
-    selectedRoute: (TopDestination) -> Boolean,
-    downloadsBadgeCount: Int,
+    selectedDestination: TopDestination?,
+    downloadsStateFlow: StateFlow<DownloadsCacheState>,
+    sseConnectedFlow: StateFlow<Boolean>,
     accountSelected: Boolean,
     accountLabel: String,
-    sseConnected: Boolean,
     onSelectDestination: (TopDestination) -> Unit,
     onSelectAccount: () -> Unit,
     onRailItemFocused: () -> Unit,
+    onExitRailRight: () -> Boolean,
 ) {
+    val downloadsState by downloadsStateFlow.collectAsState()
+    val sseConnected by sseConnectedFlow.collectAsState()
     var railHasFocus by remember { mutableStateOf(false) }
-    val width by animateDpAsState(
-        targetValue = if (railHasFocus) 232.dp else 72.dp,
-        label = "tvRailWidth",
+    val itemFocusRequesters = remember { TopDestination.entries.associateWith { FocusRequester() } }
+    val accountFocusRequester = remember { FocusRequester() }
+    val expandProgressState = animateFloatAsState(
+        targetValue = if (railHasFocus) 1f else 0f,
+        animationSpec = tween(durationMillis = RAIL_ANIM_MS, easing = FastOutSlowInEasing),
+        label = "tvRailExpand",
     )
 
-    Row(
-        modifier = Modifier
-            .width(width)
-            .fillMaxHeight()
-            .background(ConstellarrColors.Inset)
-            .onFocusChanged { railHasFocus = it.hasFocus },
-    ) {
-        Column(
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Scrim drawn strictly in the draw phase so the underlying screen never recomposes.
+        Spacer(
             modifier = Modifier
-                .weight(1f)
+                .fillMaxSize()
+                .padding(start = CollapsedRailWidth)
+                .drawBehind {
+                    val alpha = expandProgressState.value * 0.48f
+                    if (alpha > 0.001f) {
+                        drawRect(Color.Black.copy(alpha = alpha))
+                    }
+                },
+        )
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .layout { measurable, constraints ->
+                    val collapsedPx = CollapsedRailWidth.toPx()
+                    val expandedPx = ExpandedRailWidth.toPx()
+                    val targetWidthPx = (collapsedPx + (expandedPx - collapsedPx) * expandProgressState.value)
+                        .roundToInt()
+                        .coerceIn(constraints.minWidth, constraints.maxWidth)
+                    val placeable = measurable.measure(
+                        constraints.copy(minWidth = targetWidthPx, maxWidth = targetWidthPx),
+                    )
+                    layout(placeable.width, placeable.height) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
                 .fillMaxHeight()
-                .padding(vertical = ConstellarrSpace.OverscanVertical, horizontal = ConstellarrSpace.Md),
-            verticalArrangement = Arrangement.SpaceBetween,
+                .background(ConstellarrColors.Inset)
+                .focusProperties {
+                    onEnter = {
+                        val target = when {
+                            accountSelected -> accountFocusRequester
+                            selectedDestination != null -> itemFocusRequesters[selectedDestination]
+                            else -> null
+                        }
+                        if (target != null) {
+                            try {
+                                target.requestFocus()
+                            } catch (_: IllegalStateException) {
+                                // Destination item not attached yet; fall back to default entry.
+                            }
+                        }
+                    }
+                }
+                .focusGroup()
+                .onFocusChanged { railHasFocus = it.hasFocus }
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
+                        onExitRailRight()
+                    } else {
+                        false
+                    }
+                },
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = ConstellarrSpace.Xs),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-            ) {
-                ConstellarrBrandMark(
-                    modifier = Modifier.size(22.dp),
-                    color = ConstellarrColors.Foreground,
-                )
-                if (railHasFocus) {
-                    Text(
-                        text = "Constellarr",
-                        style = ConstellarrType.Section.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = (-0.3).sp,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
             Column(
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(vertical = ConstellarrSpace.OverscanVertical, horizontal = ConstellarrSpace.Md),
+                verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                destinations.forEach { destination ->
-                    val badgeCount = if (destination == TopDestination.Downloads) downloadsBadgeCount else 0
-                    RailItem(
-                        icon = destination.icon,
-                        label = destination.label,
-                        selected = selectedRoute(destination),
-                        expanded = railHasFocus,
-                        badgeCount = badgeCount,
-                        onFocused = onRailItemFocused,
-                        onClick = { onSelectDestination(destination) },
-                    )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clipToBounds(),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                            .width(ExpandedRailInnerItemWidth)
+                            .padding(horizontal = 12.dp, vertical = ConstellarrSpace.Xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
+                    ) {
+                        ConstellarrBrandMark(
+                            modifier = Modifier.size(22.dp),
+                            color = ConstellarrColors.Foreground,
+                        )
+                        Text(
+                            text = "Constellarr",
+                            style = ConstellarrType.Section.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = (-0.3).sp,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.graphicsLayer {
+                                compositingStrategy = CompositingStrategy.ModulateAlpha
+                                alpha = ((expandProgressState.value - 0.15f) / 0.85f).coerceIn(0f, 1f)
+                            },
+                        )
+                    }
                 }
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    destinations.forEach { destination ->
+                        val badgeCount = if (destination == TopDestination.Downloads) {
+                            downloadsState.activeDownloadCount
+                        } else {
+                            0
+                        }
+                        RailItem(
+                            icon = destination.icon,
+                            label = destination.label,
+                            selected = selectedDestination == destination,
+                            expandProgress = expandProgressState,
+                            badgeCount = badgeCount,
+                            onFocused = onRailItemFocused,
+                            onClick = { onSelectDestination(destination) },
+                            modifier = Modifier.focusRequester(itemFocusRequesters.getValue(destination)),
+                        )
+                    }
+                }
+
+                AccountRailItem(
+                    name = accountLabel,
+                    selected = accountSelected,
+                    expandProgress = expandProgressState,
+                    sseConnected = sseConnected,
+                    onFocused = onRailItemFocused,
+                    onClick = onSelectAccount,
+                    modifier = Modifier.focusRequester(accountFocusRequester),
+                )
             }
 
-            AccountRailItem(
-                name = accountLabel,
-                selected = accountSelected,
-                expanded = railHasFocus,
-                sseConnected = sseConnected,
-                onFocused = onRailItemFocused,
-                onClick = onSelectAccount,
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(ConstellarrColors.Border),
             )
         }
-
-        Box(
-            modifier = Modifier
-                .width(1.dp)
-                .fillMaxHeight()
-                .background(ConstellarrColors.Border),
-        )
     }
 }
 
@@ -572,13 +703,13 @@ private fun RailItem(
     icon: ImageVector,
     label: String,
     selected: Boolean,
-    expanded: Boolean,
+    expandProgress: State<Float>,
     badgeCount: Int = 0,
     onFocused: () -> Unit,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(ConstellarrRadius.Md)
     val contentColor = when {
         focused -> ConstellarrColors.PrimaryForeground
         selected -> ConstellarrColors.Foreground
@@ -587,16 +718,16 @@ private fun RailItem(
 
     Surface(
         onClick = onClick,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(44.dp)
             .onFocusChanged { state ->
                 if (!focused && state.isFocused) onFocused()
                 focused = state.isFocused
             },
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        shape = ClickableSurfaceDefaults.shape(shape = RailItemShape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (selected) Color.White.copy(alpha = 0.08f) else Color.Transparent,
+            containerColor = if (selected) RailSelectedContainer else Color.Transparent,
             contentColor = contentColor,
             focusedContainerColor = ConstellarrColors.Primary,
             focusedContentColor = ConstellarrColors.PrimaryForeground,
@@ -606,39 +737,50 @@ private fun RailItem(
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f, pressedScale = 0.98f),
         border = ClickableSurfaceDefaults.border(
             border = if (selected) {
-                Border(BorderStroke(1.dp, ConstellarrColors.Border), shape = shape)
+                Border(BorderStroke(1.dp, ConstellarrColors.Border), shape = RailItemShape)
             } else {
                 Border.None
             },
-            focusedBorder = Border(BorderStroke(2.dp, Color.White), shape = shape),
+            focusedBorder = Border(BorderStroke(2.dp, Color.White), shape = RailItemShape),
         ),
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
+                .clipToBounds(),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Box {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = contentColor,
-                    modifier = Modifier.size(20.dp),
-                )
-                if (!expanded && badgeCount > 0) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .align(Alignment.TopEnd)
-                            .clip(CircleShape)
-                            .background(ConstellarrColors.Signal),
+            Row(
+                modifier = Modifier
+                    .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                    .width(ExpandedRailInnerItemWidth)
+                    .fillMaxHeight()
+                    .padding(horizontal = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
+            ) {
+                Box {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = contentColor,
+                        modifier = Modifier.size(20.dp),
                     )
+                    if (badgeCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .align(Alignment.TopEnd)
+                                .graphicsLayer {
+                                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                                    alpha = (1f - expandProgress.value * 2f).coerceIn(0f, 1f)
+                                }
+                                .clip(CircleShape)
+                                .background(ConstellarrColors.Signal),
+                        )
+                    }
                 }
-            }
-            if (expanded) {
                 Text(
                     text = label,
                     style = ConstellarrType.Label.copy(
@@ -647,7 +789,12 @@ private fun RailItem(
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .graphicsLayer {
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                            alpha = ((expandProgress.value - 0.15f) / 0.85f).coerceIn(0f, 1f)
+                        },
                 )
                 if (badgeCount > 0) {
                     Text(
@@ -656,6 +803,10 @@ private fun RailItem(
                             color = if (focused) ConstellarrColors.PrimaryForeground else ConstellarrColors.Signal,
                             fontWeight = FontWeight.SemiBold,
                         ),
+                        modifier = Modifier.graphicsLayer {
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                            alpha = ((expandProgress.value - 0.25f) / 0.75f).coerceIn(0f, 1f)
+                        },
                     )
                 }
             }
@@ -667,13 +818,13 @@ private fun RailItem(
 private fun AccountRailItem(
     name: String,
     selected: Boolean,
-    expanded: Boolean,
+    expandProgress: State<Float>,
     sseConnected: Boolean,
     onFocused: () -> Unit,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(ConstellarrRadius.Md)
     val contentColor = when {
         focused -> ConstellarrColors.PrimaryForeground
         selected -> ConstellarrColors.Foreground
@@ -682,49 +833,56 @@ private fun AccountRailItem(
 
     Surface(
         onClick = onClick,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(46.dp)
             .onFocusChanged { state ->
                 if (!focused && state.isFocused) onFocused()
                 focused = state.isFocused
             },
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        shape = ClickableSurfaceDefaults.shape(shape = RailItemShape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (selected) Color.White.copy(alpha = 0.08f) else Color.Transparent,
+            containerColor = if (selected) RailSelectedContainer else Color.Transparent,
             contentColor = contentColor,
             focusedContainerColor = ConstellarrColors.Primary,
             focusedContentColor = ConstellarrColors.PrimaryForeground,
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f, pressedScale = 0.98f),
         border = ClickableSurfaceDefaults.border(
-            focusedBorder = Border(BorderStroke(2.dp, Color.White), shape = shape),
+            focusedBorder = Border(BorderStroke(2.dp, Color.White), shape = RailItemShape),
         ),
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
+                .clipToBounds(),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Box {
-                TvAvatar(
-                    name = name,
-                    size = 28.dp,
-                    containerColor = if (focused) ConstellarrColors.PrimaryForeground.copy(alpha = 0.14f) else ConstellarrColors.Raised,
-                    contentColor = contentColor,
-                )
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .align(Alignment.BottomEnd)
-                        .clip(CircleShape)
-                        .background(if (sseConnected) ConstellarrColors.Success else ConstellarrColors.Signal),
-                )
-            }
-            if (expanded) {
+            Row(
+                modifier = Modifier
+                    .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                    .width(ExpandedRailInnerItemWidth)
+                    .fillMaxHeight()
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
+            ) {
+                Box {
+                    TvAvatar(
+                        name = name,
+                        size = 28.dp,
+                        containerColor = if (focused) ConstellarrColors.PrimaryForeground.copy(alpha = 0.14f) else ConstellarrColors.Raised,
+                        contentColor = contentColor,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .align(Alignment.BottomEnd)
+                            .clip(CircleShape)
+                            .background(if (sseConnected) ConstellarrColors.Success else ConstellarrColors.Signal),
+                    )
+                }
                 Text(
                     text = name,
                     style = ConstellarrType.Label.copy(
@@ -733,6 +891,10 @@ private fun AccountRailItem(
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.graphicsLayer {
+                        compositingStrategy = CompositingStrategy.ModulateAlpha
+                        alpha = ((expandProgress.value - 0.15f) / 0.85f).coerceIn(0f, 1f)
+                    },
                 )
             }
         }

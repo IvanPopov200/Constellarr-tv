@@ -31,6 +31,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -46,14 +47,9 @@ import androidx.compose.ui.unit.dp
 import app.constellarr.tv.core.api.ApiError
 import app.constellarr.tv.core.api.DiscoveryApi
 import app.constellarr.tv.feature.explore.libraryShortcut
-import app.constellarr.tv.core.api.Movie
-import app.constellarr.tv.core.api.MoviesApi
 import app.constellarr.tv.core.api.Permissions
 import app.constellarr.tv.core.api.SearchTitle
-import app.constellarr.tv.core.api.Series
-import app.constellarr.tv.core.api.ServerEvent
-import app.constellarr.tv.core.api.TvApi
-import app.constellarr.tv.core.session.SessionManager
+import app.constellarr.tv.core.session.SessionDataStore
 import app.constellarr.tv.core.session.SessionState
 import app.constellarr.tv.core.theme.ConstellarrColors
 import app.constellarr.tv.core.theme.ConstellarrRadius
@@ -79,7 +75,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun SearchScreen(
     signedIn: SessionState.SignedIn,
-    sessionManager: SessionManager,
+    dataStore: SessionDataStore,
     onOpenMovie: (String) -> Unit,
     onOpenSeries: (String) -> Unit,
     onOpenExploreTitle: (String, Int) -> Unit,
@@ -97,11 +93,11 @@ fun SearchScreen(
     var settledQuery by remember { mutableStateOf("") }
     var voiceNotice by remember { mutableStateOf<String?>(null) }
 
-    var cachedMovies by remember(signedIn.connection) { mutableStateOf<List<Movie>>(emptyList()) }
-    var cachedSeries by remember(signedIn.connection) { mutableStateOf<List<Series>>(emptyList()) }
-    var libraryLoading by remember(signedIn.connection) { mutableStateOf(false) }
-    var libraryError by remember(signedIn.connection) { mutableStateOf<String?>(null) }
-    var libraryRefreshTick by remember { mutableIntStateOf(0) }
+    val libraryState by dataStore.library.collectAsState()
+    val cachedMovies = libraryState.movies
+    val cachedSeries = libraryState.series
+    val libraryLoading = libraryState.loading && !libraryState.loaded
+    val libraryError = libraryState.error
 
     var movieHits by remember { mutableStateOf<List<SearchTitle>>(emptyList()) }
     var tvHits by remember { mutableStateOf<List<SearchTitle>>(emptyList()) }
@@ -135,42 +131,10 @@ fun SearchScreen(
         }
     }
 
-    // Load and cache library movies + TV once for instant in-library filtering.
-    LaunchedEffect(signedIn.connection, canLibraryRead, libraryRefreshTick) {
-        if (!canLibraryRead) {
-            cachedMovies = emptyList()
-            cachedSeries = emptyList()
-            libraryError = null
-            libraryLoading = false
-            return@LaunchedEffect
-        }
-        libraryLoading = cachedMovies.isEmpty() && cachedSeries.isEmpty()
-        try {
-            val (movies, series) = coroutineScope {
-                val moviesDeferred = async { MoviesApi.listMovies(signedIn.api) }
-                val seriesDeferred = async { TvApi.listSeries(signedIn.api) }
-                moviesDeferred.await() to seriesDeferred.await()
-            }
-            cachedMovies = movies
-            cachedSeries = series
-            libraryError = null
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            libraryError = e.message?.takeIf { it.isNotBlank() } ?: "Could not load your library."
-        } finally {
-            libraryLoading = false
-        }
-    }
-
-    LaunchedEffect(signedIn.connection, sessionManager, canLibraryRead) {
-        if (!canLibraryRead) return@LaunchedEffect
-        sessionManager.events.collect { event ->
-            val refresh = event is ServerEvent.Resync ||
-                (event is ServerEvent.TopicChanged && (event.topic == "movies" || event.topic == "tv"))
-            if (refresh) {
-                libraryRefreshTick++
-            }
+    // Reuse the shared session library cache for instant in-library filtering.
+    LaunchedEffect(dataStore, signedIn.user, canLibraryRead) {
+        if (canLibraryRead) {
+            dataStore.ensureLibraryLoaded()
         }
     }
 
@@ -401,22 +365,23 @@ fun SearchScreen(
             }
         } else {
             if (canLibraryRead && libraryError != null && libraryHits.isEmpty()) {
-                item(key = "library-error") {
+                item(key = "library-error", contentType = "callout") {
                     TvErrorState(
                         title = "Could not search your library",
-                        message = libraryError!!,
-                        onRetry = { libraryRefreshTick++ },
+                        message = libraryError,
+                        onRetry = { dataStore.refreshLibrary(silent = false) },
                         modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
                     )
                 }
             }
 
             if (libraryHits.isNotEmpty()) {
-                item(key = "rail-library") {
+                item(key = "rail-library", contentType = "poster-rail") {
                     TvMediaRail(title = "In Your Library") {
                         items(
                             items = libraryHits,
                             key = { "${it.kind}-${it.id}" },
+                            contentType = { "poster-card" },
                         ) { hit ->
                             val subtitle = listOfNotNull(
                                 hit.year.takeIf { it > 0 }?.toString(),
@@ -464,11 +429,12 @@ fun SearchScreen(
                 }
             } else {
                 if (movieHits.isNotEmpty()) {
-                    item(key = "rail-movies") {
+                    item(key = "rail-movies", contentType = "poster-rail") {
                         TvMediaRail(title = "Movies to Add / Request") {
                             items(
                                 items = movieHits,
                                 key = { "movie-${it.imdbId}-${it.title}" },
+                                contentType = { "poster-card" },
                             ) { hit ->
                                 val subtitle = listOfNotNull(
                                     hit.year.takeIf { it > 0 }?.toString(),
@@ -488,11 +454,12 @@ fun SearchScreen(
                 }
 
                 if (tvHits.isNotEmpty()) {
-                    item(key = "rail-tv") {
+                    item(key = "rail-tv", contentType = "poster-rail") {
                         TvMediaRail(title = "TV Series to Add / Request") {
                             items(
                                 items = tvHits,
                                 key = { "tv-${it.imdbId}-${it.title}" },
+                                contentType = { "poster-card" },
                             ) { hit ->
                                 val subtitle = listOfNotNull(
                                     hit.year.takeIf { it > 0 }?.toString(),

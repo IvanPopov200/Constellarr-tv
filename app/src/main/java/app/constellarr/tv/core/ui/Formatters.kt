@@ -100,15 +100,24 @@ internal fun parseIsoInstant(iso: String?, zoneId: ZoneId = ZoneId.systemDefault
         return date.atStartOfDay(zoneId).toInstant()
     }
     return try {
-        Instant.parse(trimmed)
+        when {
+            trimmed.endsWith("Z", ignoreCase = true) -> Instant.parse(trimmed)
+            trimmed.indexOf('+', startIndex = 10) >= 0 || trimmed.indexOf('-', startIndex = 10) >= 0 ->
+                OffsetDateTime.parse(trimmed).toInstant()
+            else -> LocalDateTime.parse(trimmed).atZone(zoneId).toInstant()
+        }
     } catch (_: DateTimeException) {
         try {
-            OffsetDateTime.parse(trimmed).toInstant()
+            Instant.parse(trimmed)
         } catch (_: DateTimeException) {
             try {
-                LocalDateTime.parse(trimmed).atZone(zoneId).toInstant()
+                OffsetDateTime.parse(trimmed).toInstant()
             } catch (_: DateTimeException) {
-                null
+                try {
+                    LocalDateTime.parse(trimmed).atZone(zoneId).toInstant()
+                } catch (_: DateTimeException) {
+                    null
+                }
             }
         }
     }

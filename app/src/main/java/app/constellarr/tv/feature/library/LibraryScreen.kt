@@ -21,18 +21,13 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import app.constellarr.tv.core.api.Movie
-import app.constellarr.tv.core.api.MoviesApi
 import app.constellarr.tv.core.api.Permissions
-import app.constellarr.tv.core.api.Series
-import app.constellarr.tv.core.api.ServerEvent
-import app.constellarr.tv.core.api.TvApi
+import app.constellarr.tv.core.session.SessionDataStore
 import app.constellarr.tv.core.session.SessionManager
 import app.constellarr.tv.core.session.SessionState
 import app.constellarr.tv.core.theme.ConstellarrColors
@@ -45,119 +40,27 @@ import app.constellarr.tv.core.ui.TvFilterChip
 import app.constellarr.tv.core.ui.TvLoadingSkeleton
 import app.constellarr.tv.core.ui.TvPosterCard
 import app.constellarr.tv.core.ui.resolveArtwork
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-
-private const val LIBRARY_POLL_INTERVAL_MS = 15_000L
 
 @Composable
 fun LibraryScreen(
     signedIn: SessionState.SignedIn,
     sessionManager: SessionManager,
+    dataStore: SessionDataStore,
     onOpenMovie: (String) -> Unit,
     onOpenSeries: (String) -> Unit,
 ) {
     val canReadLibrary = remember(signedIn.user) {
         signedIn.user?.permissions?.contains(Permissions.LIBRARY_READ) == true
     }
-    val sseConnected by sessionManager.sseConnected.collectAsState()
-    val scope = rememberCoroutineScope()
+    val library by dataStore.library.collectAsState()
 
     var selectedTab by rememberSaveable { mutableStateOf(LibraryTab.Movies) }
     var selectedFilter by rememberSaveable { mutableStateOf(LibraryStatusFilter.All) }
     var selectedSort by rememberSaveable { mutableStateOf(LibrarySort.RecentlyAdded) }
 
-    var movies by remember(signedIn.connection) { mutableStateOf<List<Movie>>(emptyList()) }
-    var series by remember(signedIn.connection) { mutableStateOf<List<Series>>(emptyList()) }
-    var livePercents by remember(signedIn.connection) { mutableStateOf<Map<String, Double>>(emptyMap()) }
-    var loaded by remember(signedIn.connection) { mutableStateOf(false) }
-    var loading by remember(signedIn.connection) { mutableStateOf(false) }
-    var error by remember(signedIn.connection) { mutableStateOf<String?>(null) }
-
-    suspend fun loadLibrary(silent: Boolean) {
-        if (!canReadLibrary) return
-        if (!silent) {
-            loading = true
-            error = null
-        }
-        try {
-            coroutineScope {
-                val moviesDeferred = async { MoviesApi.listMovies(signedIn.api) }
-                val seriesDeferred = async { TvApi.listSeries(signedIn.api) }
-                movies = moviesDeferred.await()
-                series = seriesDeferred.await()
-                loaded = true
-                loading = false
-                error = null
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            loading = false
-            error = describeApiError(e)
-        }
-    }
-
-    suspend fun loadMoviesOnly() {
-        if (!canReadLibrary) return
-        try {
-            movies = MoviesApi.listMovies(signedIn.api)
-            loaded = true
-            error = null
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            if (!loaded) error = describeApiError(e)
-        }
-    }
-
-    suspend fun loadSeriesOnly() {
-        if (!canReadLibrary) return
-        try {
-            series = TvApi.listSeries(signedIn.api)
-            loaded = true
-            error = null
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            if (!loaded) error = describeApiError(e)
-        }
-    }
-
-    LaunchedEffect(signedIn.connection, signedIn.user, canReadLibrary) {
+    LaunchedEffect(dataStore, signedIn.user, canReadLibrary) {
         if (signedIn.user != null && canReadLibrary) {
-            loadLibrary(silent = false)
-        }
-    }
-
-    LaunchedEffect(signedIn.connection, signedIn.user, canReadLibrary) {
-        if (signedIn.user == null || !canReadLibrary) return@LaunchedEffect
-        sessionManager.events.collect { event ->
-            when (event) {
-                is ServerEvent.Progress -> {
-                    livePercents = patchMovieProgress(livePercents, movies, event.transfer)
-                }
-
-                is ServerEvent.TopicChanged -> when (event.topic) {
-                    "movies" -> launch { loadMoviesOnly() }
-                    "tv" -> launch { loadSeriesOnly() }
-                    "downloads", "torrents" -> launch { loadLibrary(silent = true) }
-                }
-
-                ServerEvent.Resync -> launch { loadLibrary(silent = true) }
-                ServerEvent.AccountChanged, ServerEvent.SignedOut -> Unit
-            }
-        }
-    }
-
-    LaunchedEffect(sseConnected, signedIn.connection, signedIn.user, canReadLibrary) {
-        if (sseConnected || signedIn.user == null || !canReadLibrary) return@LaunchedEffect
-        while (true) {
-            delay(LIBRARY_POLL_INTERVAL_MS)
-            loadLibrary(silent = true)
+            dataStore.ensureLibraryLoaded()
         }
     }
 
@@ -196,16 +99,17 @@ fun LibraryScreen(
         return
     }
 
-    val allTabCards = remember(selectedTab, movies, series, livePercents) {
-        when (selectedTab) {
-            LibraryTab.Movies -> movies.map { movie ->
-                movie.toLibraryCard(livePercent = movie.jobId?.let { livePercents[it] })
-            }
-
-            LibraryTab.Series -> series.map { it.toLibraryCard() }
-        }
+    val loaded = library.loaded
+    val loading = library.loading
+    val error = library.error
+    val allTabCards = when (selectedTab) {
+        LibraryTab.Movies -> library.movieCards
+        LibraryTab.Series -> library.seriesCards
     }
-    val filterCounts = remember(allTabCards) { countByFilter(allTabCards) }
+    val filterCounts = when (selectedTab) {
+        LibraryTab.Movies -> library.movieFilterCounts
+        LibraryTab.Series -> library.seriesFilterCounts
+    }
     val visibleCards = remember(allTabCards, selectedFilter, selectedSort) {
         filterAndSortLibrary(allTabCards, selectedFilter, selectedSort)
     }
@@ -238,13 +142,13 @@ fun LibraryScreen(
                 TvFilterChip(
                     label = LibraryTab.Movies.label,
                     selected = selectedTab == LibraryTab.Movies,
-                    count = if (loaded) movies.size else null,
+                    count = if (loaded) library.movies.size else null,
                     onClick = { selectedTab = LibraryTab.Movies },
                 )
                 TvFilterChip(
                     label = LibraryTab.Series.label,
                     selected = selectedTab == LibraryTab.Series,
-                    count = if (loaded) series.size else null,
+                    count = if (loaded) library.series.size else null,
                     onClick = { selectedTab = LibraryTab.Series },
                 )
             }
@@ -267,7 +171,7 @@ fun LibraryScreen(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            items(LibraryStatusFilter.entries, key = { it.name }) { filter ->
+            items(LibraryStatusFilter.entries, key = { it.name }, contentType = { "chip" }) { filter ->
                 TvFilterChip(
                     label = filter.label,
                     selected = selectedFilter == filter,
@@ -275,7 +179,7 @@ fun LibraryScreen(
                     onClick = { selectedFilter = filter },
                 )
             }
-            item(key = "sort-toggle") {
+            item(key = "sort-toggle", contentType = "chip") {
                 TvFilterChip(
                     label = "Sort: ${selectedSort.label}",
                     selected = false,
@@ -293,8 +197,8 @@ fun LibraryScreen(
                 Box(modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal)) {
                     TvErrorState(
                         title = "Could not load library",
-                        message = error.orEmpty(),
-                        onRetry = { scope.launch { loadLibrary(silent = false) } },
+                        message = error,
+                        onRetry = { dataStore.refreshLibrary(silent = false) },
                     )
                 }
             }
@@ -322,8 +226,8 @@ fun LibraryScreen(
                     Box(modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal)) {
                         TvErrorState(
                             title = "Could not refresh library",
-                            message = error.orEmpty(),
-                            onRetry = { scope.launch { loadLibrary(silent = false) } },
+                            message = error,
+                            onRetry = { dataStore.refreshLibrary(silent = false) },
                         )
                     }
                 }
@@ -340,7 +244,7 @@ fun LibraryScreen(
                     verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Xl),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    items(visibleCards, key = { "${it.kind.name}:${it.id}" }) { card ->
+                    items(visibleCards, key = { "${it.kind.name}:${it.id}" }, contentType = { "poster-card" }) { card ->
                         val subtitle = if (card.year > 0) {
                             card.year.toString()
                         } else if (card.kind == MediaKind.Movie) {

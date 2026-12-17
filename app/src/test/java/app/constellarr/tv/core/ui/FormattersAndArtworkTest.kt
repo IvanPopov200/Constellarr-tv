@@ -154,5 +154,6 @@ class FormattersAndArtworkTest {
         val client = ArtworkImageLoader.createNoRedirectOkHttpClient()
         assertFalse(client.followRedirects)
         assertFalse(client.followSslRedirects)
+        assertTrue(client.dispatcher.maxRequestsPerHost >= 16)
     }
 }
