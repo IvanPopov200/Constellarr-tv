@@ -60,6 +60,7 @@ import app.constellarr.tv.core.ui.TvSecondaryButton
 import app.constellarr.tv.core.ui.TvStatusPill
 import app.constellarr.tv.core.ui.formatBytes
 import app.constellarr.tv.core.ui.formatDuration
+import app.constellarr.tv.core.ui.formatFailureReason
 import app.constellarr.tv.core.ui.resolveArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -221,7 +222,13 @@ fun MovieDetailScreen(
     val title = currentMovie.metadata.title.ifBlank { "Untitled" }
     val playableFile = remember(currentMovie.files) { bestFile(currentMovie.files) }
     val livePercent = currentMovie.jobId?.let { livePercents[it] } ?: currentMovie.progress
-    val status = movieStatus(currentMovie, livePercent)
+    val isFailed = movieState(currentMovie) == TitleState.Failed
+    val failureReason = remember(currentMovie.error) { formatFailureReason(currentMovie.error) }
+    val status = if (isFailed && failureReason.isNotBlank()) {
+        StatusModel.failed()
+    } else {
+        movieStatus(currentMovie, livePercent)
+    }
     val serverUrl = signedIn.connection.serverUrl
     val token = signedIn.connection.token
 
@@ -259,7 +266,7 @@ fun MovieDetailScreen(
                         )
 
                         canWriteLibrary -> TvPrimaryButton(
-                            label = "Choose release",
+                            label = if (isFailed) "Choose another release" else "Choose release",
                             icon = Icons.Rounded.Search,
                             onClick = { choosing = true },
                         )
@@ -276,17 +283,25 @@ fun MovieDetailScreen(
 
         if (canWriteLibrary && playableFile != null) {
             item {
-                TvSecondaryButton("Choose release", { choosing = true },
-                    modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal))
+                TvSecondaryButton(
+                    label = if (isFailed) "Choose another release" else "Choose release",
+                    icon = Icons.Rounded.Search,
+                    onClick = { choosing = true },
+                    modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
+                )
             }
         }
 
-        if (currentMovie.error.isNotBlank()) {
+        if (failureReason.isNotBlank()) {
             item(key = "movie-error-callout") {
                 TvCallout(
-                    title = "Last error",
-                    message = currentMovie.error,
+                    title = if (isFailed) "Download failed" else "Last error",
+                    message = failureReason,
                     tone = StatusTone.Destructive,
+                    actionLabel = if (canWriteLibrary) {
+                        if (isFailed) "Choose another release" else "Choose release"
+                    } else null,
+                    onAction = if (canWriteLibrary) ({ choosing = true }) else null,
                     modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
                 )
             }
@@ -310,7 +325,14 @@ fun MovieDetailScreen(
     }
 
     if (choosing && canWriteLibrary) {
-        ReleasePicker(signedIn.api, movieId, title, null) { choosing = false }
+        ReleasePicker(
+            client = signedIn.api,
+            id = movieId,
+            label = title,
+            target = null,
+            onGrabbed = { scope.launch { loadMovie(silent = true) } },
+            close = { choosing = false },
+        )
     }
 }
 

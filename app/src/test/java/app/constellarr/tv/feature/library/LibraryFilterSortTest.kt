@@ -6,6 +6,7 @@ import app.constellarr.tv.core.api.Movie
 import app.constellarr.tv.core.api.Series
 import app.constellarr.tv.core.api.TitleMetadata
 import app.constellarr.tv.core.api.TransferProgress
+import app.constellarr.tv.core.api.TvTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -157,5 +158,38 @@ class LibraryFilterSortTest {
         )
         assertEquals("sp-1", pickNextPlayableEpisode(specialsOnly)?.id)
         assertNull(pickNextPlayableEpisode(listOf(Episode(id = "s1-1", season = 1, number = 1))))
+    }
+
+    @Test
+    fun failedTvTargetNarrowsToEpisodeSeasonOrWholeSeries() {
+        val singleEpisode = Series(
+            id = "s1",
+            episodes = listOf(
+                Episode(id = "e1", season = 1, number = 1, status = "available"),
+                Episode(id = "e2", season = 2, number = 4, status = "failed"),
+            ),
+        )
+        assertEquals(TvTarget(2, 4), failedTvTarget(singleEpisode))
+
+        val singleSeason = Series(
+            id = "s2",
+            episodes = listOf(
+                Episode(id = "e1", season = 3, number = 1, status = "failed"),
+                Episode(id = "e2", season = 3, number = 2, status = "import-failed"),
+            ),
+        )
+        assertEquals(TvTarget(3, 0), failedTvTarget(singleSeason))
+
+        val multiSeason = Series(
+            id = "s3",
+            episodes = listOf(
+                Episode(id = "e1", season = 1, number = 1, status = "failed"),
+                Episode(id = "e2", season = 2, number = 1, status = "failed"),
+            ),
+        )
+        assertEquals(TvTarget(-1, 0), failedTvTarget(multiSeason))
+
+        val noFailedEpisodes = Series(id = "s4", status = "failed")
+        assertEquals(TvTarget(-1, 0), failedTvTarget(noFailedEpisodes))
     }
 }

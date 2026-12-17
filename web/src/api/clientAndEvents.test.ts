@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { DiscoveryApi, type ExploreCard } from "./discovery";
+import { formatFailureReason, releasePickerRequestFor } from "./downloads";
 import { RequestsApi, type MediaRequest } from "./requests";
 import { ArtworkBlobCache, resolveArtwork } from "./artwork";
 import { ApiClient, type FetchLike } from "./client";
@@ -289,5 +290,75 @@ describe("Artwork resolution and formatters", () => {
       tone: "signal",
       live: true,
     });
+    expect(statusForLibraryWord("import-failed", { error: "Disk full" })).toEqual({
+      label: "Failed — Disk full",
+      tone: "destructive",
+    });
+  });
+
+  it("formats backend Usenet/reject failure reasons and derives release picker recovery targets", () => {
+    expect(
+      formatFailureReason("too many missing articles (42 damaged blocks exceed 10 available PAR2 repair blocks)"),
+    ).toBe("Too many articles are missing for PAR2 repair to rebuild this release.");
+    expect(
+      formatFailureReason("too many missing articles: release is unavailable on the configured Usenet servers"),
+    ).toBe("This release is missing or incomplete on the configured Usenet servers.");
+    expect(formatFailureReason("release rejected by user")).toBe("Release rejected and blocklisted.");
+    expect(formatFailureReason("3 missing segment(s) and no PAR2; retry the download")).toBe(
+      "Some articles are missing and the release has no repair data.",
+    );
+    expect(formatFailureReason("unpack failed; retry the download")).toBe("Unpack failed");
+
+    expect(
+      releasePickerRequestFor({
+        mediaType: "movie",
+        libraryId: "m1",
+        title: "Heat",
+        episodes: [],
+        import: "pending",
+      }),
+    ).toEqual({ libraryId: "m1", label: "Heat" });
+    expect(
+      releasePickerRequestFor({
+        mediaType: "tv",
+        libraryId: "s1",
+        title: "Andor",
+        episodes: [{ season: 1, episode: 3 }],
+        import: "pending",
+      }),
+    ).toEqual({ libraryId: "s1", label: "Andor · S01E03", tvTarget: { season: 1, episode: 3 } });
+    expect(
+      releasePickerRequestFor({
+        mediaType: "tv",
+        libraryId: "s1",
+        title: "Andor",
+        episodes: [
+          { season: 2, episode: 1 },
+          { season: 2, episode: 2 },
+        ],
+        import: "pending",
+      }),
+    ).toEqual({ libraryId: "s1", label: "Andor · Season 2", tvTarget: { season: 2, episode: 0 } });
+    expect(
+      releasePickerRequestFor({
+        mediaType: "tv",
+        libraryId: "s1",
+        title: "Andor",
+        episodes: [
+          { season: 1, episode: 1 },
+          { season: 2, episode: 1 },
+        ],
+        import: "pending",
+      }),
+    ).toEqual({ libraryId: "s1", label: "Andor", tvTarget: { season: -1, episode: 0 } });
+    expect(
+      releasePickerRequestFor({
+        mediaType: "music",
+        libraryId: "a1",
+        title: "Discovery",
+        episodes: [],
+        import: "pending",
+      }),
+    ).toBeNull();
   });
 });

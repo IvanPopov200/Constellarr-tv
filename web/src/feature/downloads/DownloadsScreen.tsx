@@ -5,15 +5,18 @@ import {
   formatBytes,
   formatDuration,
   formatEpisodeCode,
+  formatFailureReason,
   formatSpeed,
   isAbortError,
   patchDownloadJobs,
   patchTorrentJobs,
   Permissions,
+  releasePickerRequestFor,
   type DownloadJob,
   type SubtitleJob,
   type DownloadStorage,
   type JobLink,
+  type ReleasePickerRequest,
   type ServerEvent,
   type StatusModel,
   type TorrentJob,
@@ -28,6 +31,7 @@ import {
   TvStatePanel,
   TvStatusPill,
 } from "../../ui/TvPrimitives";
+import { ReleasePicker } from "../library/ReleasePicker";
 
 type TransferProtocol = "Usenet" | "Torrent";
 type TransferGroup = "Active" | "Attention" | "Finished";
@@ -60,7 +64,6 @@ interface TransferQueue {
 
 const POLL_INTERVAL_MS = 10_000;
 const IMPORT_FAILED_MESSAGE = "The library could not import this download.";
-const RETRY_SUFFIX_REGEX = /;\s*retry the download$/i;
 
 const HELD_STATUS: StatusModel = { label: "Held", tone: "neutral" };
 const FINISHED_STATUS: StatusModel = { label: "Finished", tone: "neutral" };
@@ -85,9 +88,7 @@ function failedStatus(reason?: string | null): StatusModel {
 }
 
 function sentence(text: string | null | undefined): string {
-  const trimmed = (text ?? "").trim().replace(RETRY_SUFFIX_REGEX, "");
-  if (trimmed.length === 0) return "";
-  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  return formatFailureReason(text);
 }
 
 function describeError(error: unknown): string {
@@ -131,7 +132,7 @@ function finishedStage(link: JobLink | null | undefined): {
   }
   if (link?.import === "failed") {
     return {
-      status: failedStatus(IMPORT_FAILED_MESSAGE),
+      status: failedStatus(),
       group: "Attention",
       error: IMPORT_FAILED_MESSAGE,
     };
@@ -201,7 +202,7 @@ function fromDownloadJob(job: DownloadJob, paused: boolean): Transfer {
       if (job.replaced) {
         return { ...base, status: REPLACED_FAILED_STATUS, group: "Finished", percent: null };
       }
-      return { ...base, status: failedStatus(errText), group: "Attention", percent: null };
+      return { ...base, status: failedStatus(), group: "Attention", percent: null };
     case "completed": {
       const next = finishedStage(job.link);
       return {
@@ -264,7 +265,7 @@ function fromTorrentJob(job: TorrentJob, paused: boolean): Transfer {
     return { ...base, status: stageStatus("Extracting", true), group: "Active", percent };
   }
   if (processing === "failed") {
-    return { ...base, status: failedStatus(errText), group: "Attention", percent: null };
+    return { ...base, status: failedStatus(), group: "Attention", percent: null };
   }
   if (paused && (job.status === "queued" || job.status === "downloading")) {
     return { ...base, status: HELD_STATUS, group: "Active", percent };
@@ -297,7 +298,7 @@ function fromTorrentJob(job: TorrentJob, paused: boolean): Transfer {
     case "cancelled":
       return { ...base, status: CANCELLED_STATUS, group: "Finished", percent: null };
     case "failed":
-      return { ...base, status: failedStatus(errText), group: "Attention", percent: null };
+      return { ...base, status: failedStatus(), group: "Attention", percent: null };
     case "completed": {
       const next = finishedStage(job.link);
       return {
@@ -541,10 +542,14 @@ function TransferRow({
 
 function TransferDetails({
   transfer,
+  canChooseAnotherRelease,
+  onChooseAnotherRelease,
   onOpenLibrary,
   onClose,
 }: {
   transfer: Transfer;
+  canChooseAnotherRelease: boolean;
+  onChooseAnotherRelease: () => void;
   onOpenLibrary: () => void;
   onClose: () => void;
 }) {
@@ -639,11 +644,22 @@ function TransferDetails({
         ) : null}
 
         <div style={{ marginTop: 28, display: "flex", flexDirection: "column" }}>
+          {canChooseAnotherRelease ? (
+            <div style={{ marginBottom: 14 }}>
+              <TvButton
+                label="Choose another release"
+                variant="primary"
+                defaultFocus={takeDefaultFocus()}
+                onClick={onChooseAnotherRelease}
+              />
+            </div>
+          ) : null}
+
           {canOpenLibrary ? (
             <div style={{ marginBottom: 14 }}>
               <TvButton
                 label="Open in library"
-                variant="primary"
+                variant={canChooseAnotherRelease ? "secondary" : "primary"}
                 defaultFocus={takeDefaultFocus()}
                 onClick={onOpenLibrary}
               />
@@ -681,6 +697,10 @@ export function DownloadsScreen(props: {
   const [policy, setPolicy] = useState<TransferPolicy | null>(null);
   const canReadSubtitles = session.can(Permissions.SUBTITLES_READ);
   const canReadStorage = session.can(Permissions.SETTINGS_READ);
+  const canWriteLibrary =
+    signedIn.user !== null &&
+    (session.can(Permissions.LIBRARY_WRITE) ||
+      signedIn.user.permissions.includes(Permissions.LIBRARY_WRITE));
   const [subtitles, setSubtitles] = useState<SubtitleJob[]>([]);
   const [storage, setStorage] = useState<DownloadStorage | null>(null);
 
@@ -691,6 +711,7 @@ export function DownloadsScreen(props: {
 
   const [selectedTab, setSelectedTab] = useState<DownloadsTab>("queue");
   const [selectedTransferKey, setSelectedTransferKey] = useState<string | null>(null);
+  const [releaseRecovery, setReleaseRecovery] = useState<ReleasePickerRequest | null>(null);
 
   const [sseConnected, setSseConnected] = useState(session.sseConnected);
 
@@ -803,6 +824,7 @@ export function DownloadsScreen(props: {
     setForbidden(false);
     setTorrentsWarning(null);
     setSelectedTransferKey(null);
+    setReleaseRecovery(null);
     void fetchAll();
   }, [fetchAll, signedIn.connection.serverUrl, signedIn.connection.token]);
 
@@ -1172,21 +1194,45 @@ export function DownloadsScreen(props: {
         </>
       )}
 
-      {selectedTransfer ? (
-        <TransferDetails
-          transfer={selectedTransfer}
-          onOpenLibrary={() => {
-            const link = selectedTransfer.link;
-            setSelectedTransferKey(null);
-            if (link && link.libraryId.trim().length > 0) {
-              if (link.mediaType === "movie") {
-                onOpenMovie(link.libraryId);
-              } else if (link.mediaType === "tv" || link.mediaType === "series") {
-                onOpenSeries(link.libraryId);
+      {selectedTransfer ? (() => {
+        const recoveryTarget =
+          selectedTransfer.group === "Attention" && canWriteLibrary
+            ? releasePickerRequestFor(selectedTransfer.link)
+            : null;
+        return (
+          <TransferDetails
+            transfer={selectedTransfer}
+            canChooseAnotherRelease={recoveryTarget !== null}
+            onChooseAnotherRelease={() => {
+              setSelectedTransferKey(null);
+              if (recoveryTarget) {
+                setReleaseRecovery(recoveryTarget);
               }
-            }
-          }}
-          onClose={() => setSelectedTransferKey(null)}
+            }}
+            onOpenLibrary={() => {
+              const link = selectedTransfer.link;
+              setSelectedTransferKey(null);
+              if (link && link.libraryId.trim().length > 0) {
+                if (link.mediaType === "movie") {
+                  onOpenMovie(link.libraryId);
+                } else if (link.mediaType === "tv" || link.mediaType === "series") {
+                  onOpenSeries(link.libraryId);
+                }
+              }
+            }}
+            onClose={() => setSelectedTransferKey(null)}
+          />
+        );
+      })() : null}
+
+      {releaseRecovery && canWriteLibrary ? (
+        <ReleasePicker
+          client={signedIn.api}
+          id={releaseRecovery.libraryId}
+          label={releaseRecovery.label}
+          target={releaseRecovery.tvTarget}
+          onGrabbed={() => void fetchAll()}
+          onClose={() => setReleaseRecovery(null)}
         />
       ) : null}
     </div>

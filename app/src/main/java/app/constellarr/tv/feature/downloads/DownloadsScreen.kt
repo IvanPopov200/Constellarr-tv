@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -73,6 +74,7 @@ import app.constellarr.tv.core.ui.TvStatusPill
 import app.constellarr.tv.core.ui.formatBytes
 import app.constellarr.tv.core.ui.formatSpeed
 import app.constellarr.tv.core.ui.resolveArtwork
+import app.constellarr.tv.feature.library.ReleasePicker
 import kotlin.math.roundToInt
 
 private enum class DownloadsTab {
@@ -108,9 +110,11 @@ fun DownloadsScreen(
     }
 
     val downloadsState by dataStore.downloads.collectAsState()
+    val canWriteLibrary = user?.permissions?.contains(Permissions.LIBRARY_WRITE) == true
 
     var selectedTab by remember { mutableStateOf(DownloadsTab.Queue) }
     var selectedTransferKey by remember { mutableStateOf<String?>(null) }
+    var releaseRecovery by remember { mutableStateOf<ReleasePickerRequest?>(null) }
 
     DisposableEffect(dataStore) {
         dataStore.setDownloadsScreenActive(true)
@@ -321,8 +325,20 @@ fun DownloadsScreen(
 
     val activeDialogTransfer = selectedTransfer
     if (activeDialogTransfer != null) {
+        val recoveryTarget = if (activeDialogTransfer.group == TransferGroup.Attention && canWriteLibrary) {
+            releasePickerRequestFor(activeDialogTransfer.link)
+        } else {
+            null
+        }
         TransferDetailsDialog(
             transfer = activeDialogTransfer,
+            canChooseAnotherRelease = recoveryTarget != null,
+            onChooseAnotherRelease = {
+                selectedTransferKey = null
+                if (recoveryTarget != null) {
+                    releaseRecovery = recoveryTarget
+                }
+            },
             onOpenInLibrary = {
                 val link = activeDialogTransfer.link
                 selectedTransferKey = null
@@ -334,6 +350,18 @@ fun DownloadsScreen(
                 }
             },
             onDismiss = { selectedTransferKey = null },
+        )
+    }
+
+    val activeRecovery = releaseRecovery
+    if (activeRecovery != null && canWriteLibrary) {
+        ReleasePicker(
+            client = signedIn.api,
+            id = activeRecovery.libraryId,
+            label = activeRecovery.label,
+            target = activeRecovery.tvTarget,
+            onGrabbed = { dataStore.refreshDownloads(silent = true) },
+            close = { releaseRecovery = null },
         )
     }
 }
@@ -612,6 +640,8 @@ private fun TransferLeadingArt(
 @Composable
 private fun TransferDetailsDialog(
     transfer: Transfer,
+    canChooseAnotherRelease: Boolean,
+    onChooseAnotherRelease: () -> Unit,
     onOpenInLibrary: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -693,16 +723,42 @@ private fun TransferDetailsDialog(
                 verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
             ) {
                 var focusAssigned = false
-                if (canOpenLibrary) {
+                if (canChooseAnotherRelease) {
                     focusAssigned = true
                     TvPrimaryButton(
-                        label = "Open in library",
-                        icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                        onClick = onOpenInLibrary,
+                        label = "Choose another release",
+                        icon = Icons.Rounded.Search,
+                        onClick = onChooseAnotherRelease,
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(firstButtonFocus),
                     )
+                }
+
+                if (canOpenLibrary) {
+                    val libraryModifier = if (!focusAssigned) {
+                        focusAssigned = true
+                        Modifier
+                            .fillMaxWidth()
+                            .focusRequester(firstButtonFocus)
+                    } else {
+                        Modifier.fillMaxWidth()
+                    }
+                    if (canChooseAnotherRelease) {
+                        TvSecondaryButton(
+                            label = "Open in library",
+                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                            onClick = onOpenInLibrary,
+                            modifier = libraryModifier,
+                        )
+                    } else {
+                        TvPrimaryButton(
+                            label = "Open in library",
+                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                            onClick = onOpenInLibrary,
+                            modifier = libraryModifier,
+                        )
+                    }
                 }
 
                 val closeModifier = if (!focusAssigned) {

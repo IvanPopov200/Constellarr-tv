@@ -3,6 +3,7 @@ import {
   ApiError,
   formatBytes,
   formatDuration,
+  formatFailureReason,
   isAbortError,
   type MediaFile,
   type Movie,
@@ -33,6 +34,8 @@ interface ActionNotice {
   title: string;
   message?: string | null;
   warning?: string | null;
+  actionLabel?: string;
+  onAction?: () => void;
 }
 
 function describeError(error: unknown): string {
@@ -63,17 +66,21 @@ function fileName(path: string): string {
   return base.trim().length > 0 ? base : path;
 }
 
-function detailStatusForMovie(movie: Movie, livePercent: number | null): StatusModel {
+function detailStatusForMovie(movie: Movie, livePercent: number | null, failureReason: string): StatusModel {
   const hasFile = usableFiles(movie.files).length > 0;
   if (!FLAVOR.features.downloads) {
     return hasFile
       ? { label: "Available", tone: "success" }
       : { label: "Unavailable", tone: "faint" };
   }
+  const isFailed = movie.status === "failed" || movie.status === "import-failed";
+  if (isFailed && failureReason.length > 0) {
+    return { label: "Failed", tone: "destructive" };
+  }
   return (
     statusForLibraryWord(movie.status, {
       progress: livePercent ?? movie.progress,
-      error: movie.error,
+      error: failureReason || movie.error,
       releaseDate: movie.metadata.released,
     }) ?? (hasFile ? { label: "Downloaded", tone: "neutral" } : { label: "Missing", tone: "signal" })
   );
@@ -96,33 +103,47 @@ function NoticeBanner({ notice }: { notice: ActionNotice }) {
     <div
       role="status"
       className="tv-panel"
-      style={{ borderColor: borderMap[notice.tone], padding: "22px 30px" }}
+      style={{
+        borderColor: borderMap[notice.tone],
+        padding: "22px 30px",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 24,
+      }}
     >
-      <div style={{ fontSize: 24, fontWeight: 700, color: colorMap[notice.tone] }}>
-        {notice.title}
-      </div>
-      {notice.message ? (
-        <div
-          style={{
-            marginTop: 6,
-            fontSize: 22,
-            lineHeight: 1.45,
-            color: "var(--color-muted-foreground)",
-          }}
-        >
-          {notice.message}
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontSize: 24, fontWeight: 700, color: colorMap[notice.tone] }}>
+          {notice.title}
         </div>
-      ) : null}
-      {notice.warning ? (
-        <div
-          style={{
-            marginTop: 10,
-            fontSize: 21,
-            lineHeight: 1.4,
-            color: "var(--color-signal)",
-          }}
-        >
-          {notice.warning}
+        {notice.message ? (
+          <div
+            style={{
+              marginTop: 6,
+              fontSize: 22,
+              lineHeight: 1.45,
+              color: "var(--color-muted-foreground)",
+            }}
+          >
+            {notice.message}
+          </div>
+        ) : null}
+        {notice.warning ? (
+          <div
+            style={{
+              marginTop: 10,
+              fontSize: 21,
+              lineHeight: 1.4,
+              color: "var(--color-signal)",
+            }}
+          >
+            {notice.warning}
+          </div>
+        ) : null}
+      </div>
+      {notice.actionLabel && notice.onAction ? (
+        <div style={{ flexShrink: 0 }}>
+          <TvButton label={notice.actionLabel} variant="secondary" onClick={notice.onAction} />
         </div>
       ) : null}
     </div>
@@ -315,7 +336,10 @@ export function MovieDetailScreen(props: {
   const playableFile = bestFile(movie.files);
   const effectivePercent =
     movie.status === "downloading" ? (livePercent ?? movie.progress ?? null) : null;
-  const status = detailStatusForMovie(movie, effectivePercent);
+  const isFailed = movie.status === "failed" || movie.status === "import-failed";
+  const failureReason = FLAVOR.features.downloads ? formatFailureReason(movie.error) : "";
+  const status = detailStatusForMovie(movie, effectivePercent, failureReason);
+  const releaseLabel = isFailed ? "Choose another release" : "Choose release";
   const serverUrl = signedIn.connection.serverUrl;
   const token = signedIn.connection.token;
 
@@ -392,23 +416,38 @@ export function MovieDetailScreen(props: {
                 defaultFocus
                 onClick={() => onPlay({ kind: "movie", id: movie.id })}
               />
+            ) : canWriteLibrary ? (
+              <TvButton
+                label={releaseLabel}
+                variant="primary"
+                defaultFocus
+                onClick={() => setChoosing(true)}
+              />
             ) : null}
             <TvButton
               label="Back"
               variant="secondary"
-              defaultFocus={!playableFile}
+              defaultFocus={!playableFile && !canWriteLibrary}
               onClick={onBack}
             />
             {FLAVOR.features.explore && <LibraryTrailer client={signedIn.api} type="movie" imdbId={movie.metadata.imdbId} />}
-            {canWriteLibrary && <TvButton label="Choose release" onClick={() => setChoosing(true)} />}
+            {playableFile && canWriteLibrary && (
+              <TvButton label={releaseLabel} onClick={() => setChoosing(true)} />
+            )}
           </div>
         </div>
       </div>
 
 
-      {FLAVOR.features.downloads && movie.error.trim().length > 0 ? (
+      {FLAVOR.features.downloads && failureReason.length > 0 ? (
         <NoticeBanner
-          notice={{ tone: "destructive", title: "Last error", message: movie.error }}
+          notice={{
+            tone: "destructive",
+            title: isFailed ? "Download failed" : "Last error",
+            message: failureReason,
+            actionLabel: canWriteLibrary ? releaseLabel : undefined,
+            onAction: canWriteLibrary ? () => setChoosing(true) : undefined,
+          }}
         />
       ) : null}
 
@@ -509,7 +548,13 @@ export function MovieDetailScreen(props: {
       ) : null}
 
       {canWriteLibrary && choosing && (
-        <ReleasePicker client={signedIn.api} id={movie.id} label={title} onClose={() => setChoosing(false)} />
+        <ReleasePicker
+          client={signedIn.api}
+          id={movie.id}
+          label={title}
+          onGrabbed={() => void loadMovie(true)}
+          onClose={() => setChoosing(false)}
+        />
       )}
     </div>
   );

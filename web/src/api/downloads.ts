@@ -2,6 +2,8 @@
 
 import type { ApiClient } from "./client";
 import type { TransferProgress } from "./events";
+import { formatEpisodeCode } from "./formatters";
+import type { TvTarget } from "./tv";
 import { encodeUriComponentStrict } from "./types";
 
 export interface OutputFile {
@@ -132,6 +134,75 @@ export interface SubtitleJob {
   language: string;
   progress: number;
   status: string;
+}
+
+export interface ReleasePickerRequest {
+  libraryId: string;
+  label: string;
+  tvTarget?: TvTarget;
+}
+
+const RETRY_SUFFIX_REGEX = /;\s*retry the download$/i;
+const MISSING_NO_PAR2_REGEX = /missing segment\(s\) and no PAR2/i;
+const MISSING_PAR2_FAILED_REGEX = /missing segment\(s\) and PAR2 recovery could not repair/i;
+const DAMAGED_BLOCKS_EXCEED_REGEX = /damaged blocks exceed/i;
+const TOO_MANY_MISSING_REGEX = /too many missing articles|release is unavailable/i;
+const RELEASE_REJECTED_REGEX = /release rejected by user/i;
+
+export function formatFailureReason(error?: string | null): string {
+  const trimmed = (error ?? "").trim().replace(RETRY_SUFFIX_REGEX, "");
+  if (trimmed.length === 0) return "";
+  if (MISSING_NO_PAR2_REGEX.test(trimmed)) {
+    return "Some articles are missing and the release has no repair data.";
+  }
+  if (MISSING_PAR2_FAILED_REGEX.test(trimmed)) {
+    return "Some articles are missing and repair could not rebuild them.";
+  }
+  if (DAMAGED_BLOCKS_EXCEED_REGEX.test(trimmed)) {
+    return "Too many articles are missing for PAR2 repair to rebuild this release.";
+  }
+  if (TOO_MANY_MISSING_REGEX.test(trimmed)) {
+    return "This release is missing or incomplete on the configured Usenet servers.";
+  }
+  if (RELEASE_REJECTED_REGEX.test(trimmed)) {
+    return "Release rejected and blocklisted.";
+  }
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+}
+
+export function releasePickerRequestFor(link?: JobLink | null): ReleasePickerRequest | null {
+  if (!link || link.libraryId.trim().length === 0) return null;
+  if (link.mediaType === "movie") {
+    return {
+      libraryId: link.libraryId,
+      label: link.title.trim() || "Movie",
+    };
+  }
+  if (link.mediaType === "tv" || link.mediaType === "series") {
+    const episodes = link.episodes ?? [];
+    const seasons = Array.from(new Set(episodes.map((ep) => ep.season)));
+    let tvTarget: TvTarget;
+    if (episodes.length === 1) {
+      tvTarget = { season: episodes[0]!.season, episode: episodes[0]!.episode };
+    } else if (seasons.length === 1) {
+      tvTarget = { season: seasons[0]!, episode: 0 };
+    } else {
+      tvTarget = { season: -1, episode: 0 };
+    }
+    const baseTitle = link.title.trim() || "Series";
+    const label =
+      tvTarget.episode > 0
+        ? `${baseTitle} · ${formatEpisodeCode(tvTarget.season, tvTarget.episode)}`
+        : tvTarget.season >= 0
+          ? `${baseTitle} · ${tvTarget.season === 0 ? "Specials" : `Season ${tvTarget.season}`}`
+          : baseTitle;
+    return {
+      libraryId: link.libraryId,
+      label,
+      tvTarget,
+    };
+  }
+  return null;
 }
 
 function doneBytesForPercent(total: number, percent: number): number {

@@ -6,6 +6,7 @@ import app.constellarr.tv.core.api.MediaFile
 import app.constellarr.tv.core.api.Movie
 import app.constellarr.tv.core.api.Series
 import app.constellarr.tv.core.api.TransferProgress
+import app.constellarr.tv.core.api.TvTarget
 import app.constellarr.tv.core.ui.MediaKind
 import app.constellarr.tv.core.ui.StatusModel
 import app.constellarr.tv.core.ui.parseIsoInstant
@@ -374,6 +375,19 @@ fun pickNextPlayableEpisode(episodes: List<Episode>): Episode? {
 
 fun fileName(path: String): String =
     path.substringAfterLast('/').substringAfterLast('\\').ifBlank { path }
+
+fun failedTvTarget(series: Series): TvTarget {
+    val failedEpisodes = series.episodes.filter { episodeState(it) == TitleState.Failed }
+    if (failedEpisodes.size == 1) {
+        val ep = failedEpisodes[0]
+        return TvTarget(season = ep.season, episode = ep.number)
+    }
+    val seasons = failedEpisodes.map { it.season }.distinct()
+    if (seasons.size == 1) {
+        return TvTarget(season = seasons[0], episode = 0)
+    }
+    return TvTarget(season = -1, episode = 0)
+}
 
 fun describeApiError(error: Throwable): String = when (error) {
     is ApiError -> error.message.ifBlank { "The server answered ${error.status}." }

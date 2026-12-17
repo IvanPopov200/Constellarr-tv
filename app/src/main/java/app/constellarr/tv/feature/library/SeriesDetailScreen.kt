@@ -58,6 +58,7 @@ import app.constellarr.tv.core.theme.ConstellarrRadius
 import app.constellarr.tv.core.theme.ConstellarrSpace
 import app.constellarr.tv.core.theme.ConstellarrType
 import app.constellarr.tv.core.ui.MediaKind
+import app.constellarr.tv.core.ui.StatusModel
 import app.constellarr.tv.core.ui.StatusTone
 import app.constellarr.tv.core.ui.TvCallout
 import app.constellarr.tv.core.ui.TvEmptyState
@@ -74,6 +75,7 @@ import app.constellarr.tv.core.ui.UNKNOWN_VALUE
 import app.constellarr.tv.core.ui.formatBytes
 import app.constellarr.tv.core.ui.formatDate
 import app.constellarr.tv.core.ui.formatEpisodeCode
+import app.constellarr.tv.core.ui.formatFailureReason
 import app.constellarr.tv.core.ui.resolveArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -242,7 +244,16 @@ fun SeriesDetailScreen(
         pickNextPlayableEpisode(currentSeries.episodes)
     }
     val regularSeasonCount = remember(seasons) { seasons.count { it.season > 0 } }
-    val status = seriesStatus(currentSeries)
+    val seriesFailed = seriesState(currentSeries) == TitleState.Failed
+    val anyEpisodeFailed = remember(currentSeries.episodes) {
+        currentSeries.episodes.any { episodeState(it) == TitleState.Failed }
+    }
+    val seriesFailureReason = remember(currentSeries.error) { formatFailureReason(currentSeries.error) }
+    val status = if (seriesFailed && seriesFailureReason.isNotBlank()) {
+        StatusModel.failed()
+    } else {
+        seriesStatus(currentSeries)
+    }
     val serverUrl = signedIn.connection.serverUrl
     val token = signedIn.connection.token
 
@@ -284,9 +295,15 @@ fun SeriesDetailScreen(
                         }
 
                         canWriteLibrary -> TvPrimaryButton(
-                            label = "Choose series release",
+                            label = if (seriesFailed || anyEpisodeFailed) "Choose another release" else "Choose series release",
                             icon = Icons.Rounded.Search,
-                            onClick = { choosing = TvTarget(-1, 0) },
+                            onClick = {
+                                choosing = if (seriesFailed || anyEpisodeFailed) {
+                                    failedTvTarget(currentSeries)
+                                } else {
+                                    TvTarget(-1, 0)
+                                }
+                            },
                         )
                     }
                 },
@@ -299,12 +316,16 @@ fun SeriesDetailScreen(
             )
         }
 
-        if (currentSeries.error.isNotBlank()) {
+        if (seriesFailureReason.isNotBlank()) {
             item(key = "series-error-callout") {
                 TvCallout(
-                    title = "Last error",
-                    message = currentSeries.error,
+                    title = if (seriesFailed) "Download failed" else "Last error",
+                    message = seriesFailureReason,
                     tone = StatusTone.Destructive,
+                    actionLabel = if (canWriteLibrary) {
+                        if (seriesFailed || anyEpisodeFailed) "Choose another release" else "Choose release"
+                    } else null,
+                    onAction = if (canWriteLibrary) ({ choosing = failedTvTarget(currentSeries) }) else null,
                     modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
                 )
             }
@@ -343,26 +364,41 @@ fun SeriesDetailScreen(
             }
 
             if (activeSeasonGroup != null) {
+                val activeSeasonFailed = activeSeasonGroup.episodes.any { episodeState(it) == TitleState.Failed }
                 if (canWriteLibrary) {
-                    item {
-                        TvSecondaryButton("Choose release for ${seasonLabel(activeSeasonGroup.season)}",
-                            { choosing = TvTarget(activeSeasonGroup.season, 0) },
-                            modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal))
+                    item(key = "season-releases:${activeSeasonGroup.season}") {
+                        TvSecondaryButton(
+                            label = if (activeSeasonFailed) {
+                                "Choose another release for ${seasonLabel(activeSeasonGroup.season)}"
+                            } else {
+                                "Choose release for ${seasonLabel(activeSeasonGroup.season)}"
+                            },
+                            icon = Icons.Rounded.Search,
+                            onClick = { choosing = TvTarget(activeSeasonGroup.season, 0) },
+                            modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
+                        )
                     }
                 }
                 items(activeSeasonGroup.episodes, key = { "ep:${it.id}" }, contentType = { "episode" }) { episode ->
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier
-                        .padding(horizontal = ConstellarrSpace.OverscanHorizontal)) {
-                    EpisodeRowItem(
-                        episode = episode,
-                        canWriteLibrary = canWriteLibrary,
-                        onPlay = { onPlay(PlaybackTarget.Episode(currentSeries.id, episode.id)) },
-                        onChoose = { choosing = TvTarget(episode.season, episode.number) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (canWriteLibrary && usableFiles(episode.files).isNotEmpty()) {
-                        TvSecondaryButton("Releases", { choosing = TvTarget(episode.season, episode.number) })
-                    }
+                    val epFailed = episodeState(episode) == TitleState.Failed
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
+                        modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
+                    ) {
+                        EpisodeRowItem(
+                            episode = episode,
+                            canWriteLibrary = canWriteLibrary,
+                            onPlay = { onPlay(PlaybackTarget.Episode(currentSeries.id, episode.id)) },
+                            onChoose = { choosing = TvTarget(episode.season, episode.number) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (canWriteLibrary && usableFiles(episode.files).isNotEmpty()) {
+                            TvSecondaryButton(
+                                label = if (epFailed) "Choose another release" else "Releases",
+                                onClick = { choosing = TvTarget(episode.season, episode.number) },
+                            )
+                        }
                     }
                 }
             }
@@ -390,7 +426,14 @@ fun SeriesDetailScreen(
             target.season >= 0 -> "$title · ${seasonLabel(target.season)}"
             else -> title
         }
-        ReleasePicker(signedIn.api, seriesId, label, target) { choosing = null }
+        ReleasePicker(
+            client = signedIn.api,
+            id = seriesId,
+            label = label,
+            target = target,
+            onGrabbed = { scope.launch { loadSeries(silent = true) } },
+            close = { choosing = null },
+        )
     }
 }
 
@@ -403,13 +446,22 @@ private fun EpisodeRowItem(
     modifier: Modifier = Modifier,
 ) {
     val file = remember(episode.files) { bestFile(episode.files) }
-    val status = remember(episode) { episodeStatus(episode) }
+    val epFailed = remember(episode) { episodeState(episode) == TitleState.Failed }
+    val failureReason = remember(episode.error) { formatFailureReason(episode.error) }
+    val status = remember(episode, epFailed, failureReason) {
+        if (epFailed && failureReason.isNotBlank()) StatusModel.failed() else episodeStatus(episode)
+    }
     val code = remember(episode.season, episode.number) { formatEpisodeCode(episode.season, episode.number) }
     val airDateText = remember(episode.airDate) {
         episode.airDate.takeIf { it.isNotBlank() }?.let { formatDate(it) }?.takeIf { it != UNKNOWN_VALUE }
     }
     val interactive = file != null || canWriteLibrary
     val rowShape = RoundedCornerShape(ConstellarrRadius.Lg)
+    val restBorderColor = if (epFailed) {
+        ConstellarrColors.Destructive.copy(alpha = 0.45f)
+    } else {
+        ConstellarrColors.Border
+    }
 
     Surface(
         onClick = {
@@ -431,7 +483,7 @@ private fun EpisodeRowItem(
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.015f, pressedScale = 0.99f),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, ConstellarrColors.Border), shape = rowShape),
+            border = Border(border = BorderStroke(1.dp, restBorderColor), shape = rowShape),
             focusedBorder = Border(
                 border = BorderStroke(2.dp, ConstellarrColors.Foreground),
                 shape = rowShape,
@@ -478,6 +530,14 @@ private fun EpisodeRowItem(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (failureReason.isNotBlank()) {
+                    Text(
+                        text = failureReason,
+                        style = ConstellarrType.Caption.copy(color = ConstellarrColors.Destructive),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
             Row(
@@ -497,6 +557,18 @@ private fun EpisodeRowItem(
                     }
                 }
                 TvStatusPill(status = status)
+                if (epFailed && file == null && canWriteLibrary) {
+                    TvGlassPill(highlight = true) {
+                        Text(
+                            text = "Choose another release",
+                            style = ConstellarrType.Caption.copy(
+                                color = ConstellarrColors.Foreground,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+                }
                 if (interactive) {
                     Box(
                         modifier = Modifier
@@ -510,7 +582,13 @@ private fun EpisodeRowItem(
                     ) {
                         Icon(
                             imageVector = if (file != null) Icons.Rounded.PlayArrow else Icons.Rounded.Search,
-                            contentDescription = if (file != null) "Play episode" else "Choose episode release",
+                            contentDescription = if (file != null) {
+                                "Play episode"
+                            } else if (epFailed) {
+                                "Choose another release"
+                            } else {
+                                "Choose episode release"
+                            },
                             tint = if (file != null) ConstellarrColors.PrimaryForeground else ConstellarrColors.Foreground,
                             modifier = Modifier.size(18.dp),
                         )

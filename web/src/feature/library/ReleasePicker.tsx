@@ -3,11 +3,12 @@ import { formatBytes, MovieReleasesApi, TvReleasesApi, type ApiClient, type Rele
 import { useBackHandler, useTvFocus } from "../../ui/focus";
 import { TvButton, TvConfirmDialog } from "../../ui/TvPrimitives";
 
-export function ReleasePicker({ client, id, label, target, onClose }: {
+export function ReleasePicker({ client, id, label, target, onGrabbed, onClose }: {
   client: ApiClient;
   id: string;
   label: string;
   target?: TvTarget;
+  onGrabbed?: () => void;
   onClose: () => void;
 }) {
   const panel = useRef<HTMLDivElement>(null);
@@ -50,6 +51,7 @@ export function ReleasePicker({ client, id, label, target, onClose }: {
       else await MovieReleasesApi.grabRelease(client, id, selected);
       setDone(true);
       setSelected(null);
+      onGrabbed?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not start download.");
     } finally {

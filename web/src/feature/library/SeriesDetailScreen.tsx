@@ -7,6 +7,7 @@ import {
   formatBytes,
   formatDate,
   formatEpisodeCode,
+  formatFailureReason,
   isAbortError,
   type MediaFile,
   Permissions,
@@ -92,15 +93,35 @@ function pickNextPlayableEpisode(episodes: Episode[]): Episode | null {
   return null;
 }
 
-function seriesStatusPill(show: Series): StatusModel {
+function isFailedWord(status: string): boolean {
+  return status === "failed" || status === "import-failed";
+}
+
+function failedTvTarget(show: Series): TvTarget {
+  const failedEpisodes = show.episodes.filter((ep) => isFailedWord(ep.status));
+  if (failedEpisodes.length === 1) {
+    const ep = failedEpisodes[0]!;
+    return { season: ep.season, episode: ep.number };
+  }
+  const seasons = Array.from(new Set(failedEpisodes.map((ep) => ep.season)));
+  if (seasons.length === 1) {
+    return { season: seasons[0]!, episode: 0 };
+  }
+  return { season: -1, episode: 0 };
+}
+
+function seriesStatusPill(show: Series, failureReason: string): StatusModel {
   if (!FLAVOR.features.downloads) {
     return show.downloaded > 0
       ? { label: "Available", tone: "success" }
       : { label: "Unavailable", tone: "faint" };
   }
+  if (isFailedWord(show.status) && failureReason.length > 0) {
+    return { label: "Failed", tone: "destructive" };
+  }
   return (
     statusForLibraryWord(show.status || (show.monitored ? "missing" : "unmonitored"), {
-      error: show.error,
+      error: failureReason || show.error,
     }) ??
     (show.downloaded > 0
       ? { label: "Downloaded", tone: "neutral" }
@@ -108,16 +129,19 @@ function seriesStatusPill(show: Series): StatusModel {
   );
 }
 
-function episodeStatusPill(episode: Episode): StatusModel {
+function episodeStatusPill(episode: Episode, failureReason: string): StatusModel {
   const hasFile = usableFiles(episode.files).length > 0;
   if (!FLAVOR.features.downloads) {
     return hasFile
       ? { label: "Available", tone: "success" }
       : { label: "Unavailable", tone: "faint" };
   }
+  if (isFailedWord(episode.status) && failureReason.length > 0) {
+    return { label: "Failed", tone: "destructive" };
+  }
   return (
     statusForLibraryWord(episode.status || (hasFile ? "downloaded" : episode.monitored ? "missing" : "unmonitored"), {
-      error: episode.error,
+      error: failureReason || episode.error,
       releaseDate: episode.airDate,
     }) ??
     (hasFile
@@ -314,7 +338,15 @@ export function SeriesDetailScreen(props: {
   const regularSeasonCount = seasons.filter((s) => s.season > 0).length;
   const serverUrl = signedIn.connection.serverUrl;
   const token = signedIn.connection.token;
-  const status = seriesStatusPill(series);
+  const seriesFailed = isFailedWord(series.status);
+  const anyEpisodeFailed = series.episodes.some((ep) => isFailedWord(ep.status));
+  const hasFailure = seriesFailed || anyEpisodeFailed;
+  const recoveryTarget = failedTvTarget(series);
+  const seriesFailureReason = FLAVOR.features.downloads ? formatFailureReason(series.error) : "";
+  const status = seriesStatusPill(series, seriesFailureReason);
+  const activeSeasonFailed = Boolean(
+    activeSeasonGroup?.episodes.some((ep) => isFailedWord(ep.status)),
+  );
 
   return (
     <div style={{ paddingBottom: 48 }}>
@@ -389,12 +421,26 @@ export function SeriesDetailScreen(props: {
                   })
                 }
               />
+            ) : canChoose ? (
+              <TvButton
+                label={hasFailure ? "Choose another release" : "Series releases"}
+                variant="primary"
+                defaultFocus
+                onClick={() =>
+                  setTarget(hasFailure ? recoveryTarget : { season: -1, episode: 0 })
+                }
+              />
             ) : null}
-            {canChoose && <TvButton label="Series releases" onClick={() => setTarget({ season: -1, episode: 0 })} />}
+            {canChoose && (nextPlayable || (hasFailure && recoveryTarget.season >= 0)) && (
+              <TvButton
+                label="Series releases"
+                onClick={() => setTarget({ season: -1, episode: 0 })}
+              />
+            )}
             <TvButton
               label="Back"
               variant="secondary"
-              defaultFocus={!nextPlayable}
+              defaultFocus={!nextPlayable && !canChoose}
               onClick={onBack}
             />
             {FLAVOR.features.explore && <LibraryTrailer client={signedIn.api} type="tv" imdbId={series.metadata.imdbId} />}
@@ -403,23 +449,46 @@ export function SeriesDetailScreen(props: {
       </div>
 
       {canChoose && target && (
-        <ReleasePicker client={signedIn.api} id={series.id} target={target}
+        <ReleasePicker
+          client={signedIn.api}
+          id={series.id}
+          target={target}
           label={[series.metadata.title, target.episode ? formatEpisodeCode(target.season, target.episode)
             : target.season >= 0 ? seasonLabel(target.season) : ""].filter(Boolean).join(" · ")}
-          onClose={() => setTarget(null)} />
+          onGrabbed={() => void loadSeries(true)}
+          onClose={() => setTarget(null)}
+        />
       )}
-      {FLAVOR.features.downloads && series.error.trim().length > 0 ? (
+      {FLAVOR.features.downloads && seriesFailureReason.length > 0 ? (
         <div
           role="alert"
           className="tv-panel"
-          style={{ borderColor: "rgba(255, 69, 58, 0.45)", padding: "22px 30px" }}
+          style={{
+            borderColor: "rgba(255, 69, 58, 0.45)",
+            padding: "22px 30px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 24,
+          }}
         >
-          <div style={{ fontSize: 24, fontWeight: 700, color: "var(--color-destructive)" }}>
-            Last error
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 24, fontWeight: 700, color: "var(--color-destructive)" }}>
+              {seriesFailed ? "Download failed" : "Last error"}
+            </div>
+            <div style={{ marginTop: 6, fontSize: 22, color: "var(--color-muted-foreground)" }}>
+              {seriesFailureReason}
+            </div>
           </div>
-          <div style={{ marginTop: 6, fontSize: 22, color: "var(--color-muted-foreground)" }}>
-            {series.error}
-          </div>
+          {canChoose ? (
+            <div style={{ flexShrink: 0 }}>
+              <TvButton
+                label={seriesFailed || anyEpisodeFailed ? "Choose another release" : "Choose release"}
+                variant="secondary"
+                onClick={() => setTarget(failedTvTarget(series))}
+              />
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -431,8 +500,14 @@ export function SeriesDetailScreen(props: {
 
           <div className="tv-chip-row" role="tablist" aria-label="Seasons">
             {canChoose && activeSeasonGroup && (
-              <TvButton label={`Releases for ${seasonLabel(activeSeasonGroup.season)}`}
-                onClick={() => setTarget({ season: activeSeasonGroup.season, episode: 0 })} />
+              <TvButton
+                label={
+                  activeSeasonFailed
+                    ? `Choose another release for ${seasonLabel(activeSeasonGroup.season)}`
+                    : `Releases for ${seasonLabel(activeSeasonGroup.season)}`
+                }
+                onClick={() => setTarget({ season: activeSeasonGroup.season, episode: 0 })}
+              />
             )}
             {seasons.map((group) => {
               const active = group.season === activeSeasonNumber;
@@ -470,7 +545,9 @@ export function SeriesDetailScreen(props: {
                 ]
                   .filter((v): v is string => Boolean(v))
                   .join(" · ");
-                const epStatus = episodeStatusPill(ep);
+                const epFailed = isFailedWord(ep.status);
+                const epFailureReason = FLAVOR.features.downloads ? formatFailureReason(ep.error) : "";
+                const epStatus = episodeStatusPill(ep, epFailureReason);
 
                 return (
                   <div
@@ -478,7 +555,7 @@ export function SeriesDetailScreen(props: {
                     style={{
                       width: "100%",
                       background: "var(--color-card)",
-                      border: "1px solid var(--color-border)",
+                      border: `1px solid ${epFailed ? "rgba(255, 69, 58, 0.45)" : "var(--color-border)"}`,
                       borderRadius: "var(--radius-lg)",
                       padding: "20px 28px",
                       marginBottom: 14,
@@ -526,12 +603,32 @@ export function SeriesDetailScreen(props: {
                           {subFacts}
                         </div>
                       ) : null}
+                      {epFailureReason ? (
+                        <div
+                          style={{
+                            marginTop: 6,
+                            fontSize: 19,
+                            color: "var(--color-destructive)",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {epFailureReason}
+                        </div>
+                      ) : null}
                     </div>
 
                     <div style={{ display: "flex", alignItems: "center", flexShrink: 0 }}>
                       <TvStatusPill status={epStatus} />
-                      {canChoose && <TvButton label="Releases"
-                        onClick={() => setTarget({ season: ep.season, episode: ep.number })} />}
+                      {canChoose && (
+                        <div style={{ marginLeft: 18 }}>
+                          <TvButton
+                            label={epFailed ? "Choose another release" : "Releases"}
+                            onClick={() => setTarget({ season: ep.season, episode: ep.number })}
+                          />
+                        </div>
+                      )}
                       {file ? (
                         <div style={{ marginLeft: 18 }}>
                           <TvButton

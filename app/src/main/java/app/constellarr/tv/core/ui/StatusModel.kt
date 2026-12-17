@@ -36,6 +36,33 @@ fun StatusTone.color(): Color = when (this) {
     StatusTone.Faint -> ConstellarrColors.FaintForeground
 }
 
+private val RETRY_SUFFIX_REGEX = Regex(";\\s*retry the download$", RegexOption.IGNORE_CASE)
+private val MISSING_NO_PAR2_REGEX = Regex("missing segment\\(s\\) and no PAR2", RegexOption.IGNORE_CASE)
+private val MISSING_PAR2_FAILED_REGEX = Regex("missing segment\\(s\\) and PAR2 recovery could not repair", RegexOption.IGNORE_CASE)
+private val DAMAGED_BLOCKS_EXCEED_REGEX = Regex("damaged blocks exceed", RegexOption.IGNORE_CASE)
+private val TOO_MANY_MISSING_REGEX = Regex("too many missing articles|release is unavailable", RegexOption.IGNORE_CASE)
+private val RELEASE_REJECTED_REGEX = Regex("release rejected by user", RegexOption.IGNORE_CASE)
+
+fun formatFailureReason(error: String?): String {
+    val trimmed = error?.trim()?.replace(RETRY_SUFFIX_REGEX, "").orEmpty()
+    if (trimmed.isEmpty()) return ""
+    return when {
+        MISSING_NO_PAR2_REGEX.containsMatchIn(trimmed) ->
+            "Some articles are missing and the release has no repair data."
+        MISSING_PAR2_FAILED_REGEX.containsMatchIn(trimmed) ->
+            "Some articles are missing and repair could not rebuild them."
+        DAMAGED_BLOCKS_EXCEED_REGEX.containsMatchIn(trimmed) ->
+            "Too many articles are missing for PAR2 repair to rebuild this release."
+        TOO_MANY_MISSING_REGEX.containsMatchIn(trimmed) ->
+            "This release is missing or incomplete on the configured Usenet servers."
+        RELEASE_REJECTED_REGEX.containsMatchIn(trimmed) ->
+            "Release rejected and blocklisted."
+        else -> trimmed.replaceFirstChar { ch ->
+            if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
+        }
+    }
+}
+
 @Immutable
 data class StatusModel(
     val label: String,
@@ -72,8 +99,8 @@ data class StatusModel(
         }
 
         fun failed(reason: String? = null): StatusModel {
-            val trimmed = reason?.trim()?.takeIf { it.isNotEmpty() }
-            val label = if (trimmed != null) "Failed — $trimmed" else "Failed"
+            val formatted = formatFailureReason(reason).takeIf { it.isNotEmpty() }
+            val label = if (formatted != null) "Failed — $formatted" else "Failed"
             return StatusModel(label = label, tone = StatusTone.Destructive)
         }
 
@@ -95,7 +122,7 @@ data class StatusModel(
                 "paused" -> paused
                 "upgrade_wanted", "upgradewanted", "upgrade" -> upgradeWanted
                 "unmonitored" -> unmonitored
-                "failed", "error" -> failed(error)
+                "failed", "import_failed", "error" -> failed(error)
                 else -> StatusModel(
                     label = raw.replace('_', ' ').replaceFirstChar { it.titlecase(Locale.US) },
                     tone = StatusTone.Neutral,

@@ -6,6 +6,7 @@ import app.constellarr.tv.core.api.EpisodeRef
 import app.constellarr.tv.core.api.JobLink
 import app.constellarr.tv.core.api.TorrentJob
 import app.constellarr.tv.core.api.TorrentProcessing
+import app.constellarr.tv.core.api.TvTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -212,6 +213,77 @@ class TransferModelsTest {
             "Daft Punk – Discovery",
             linkLabel(JobLink(mediaType = "music", libraryId = "3", title = "Discovery", artist = "Daft Punk")),
         )
+    }
+
+    @Test
+    fun releasePickerRequestForDerivesMovieSeasonEpisodeAndSeriesTargets() {
+        assertEquals(
+            ReleasePickerRequest(libraryId = "m1", label = "Heat", tvTarget = null),
+            releasePickerRequestFor(JobLink(mediaType = "movie", libraryId = "m1", title = "Heat")),
+        )
+        assertEquals(
+            ReleasePickerRequest(libraryId = "s1", label = "Andor · S01E03", tvTarget = TvTarget(1, 3)),
+            releasePickerRequestFor(
+                JobLink(
+                    mediaType = "tv",
+                    libraryId = "s1",
+                    title = "Andor",
+                    episodes = listOf(EpisodeRef(1, 3)),
+                ),
+            ),
+        )
+        assertEquals(
+            ReleasePickerRequest(libraryId = "s1", label = "Andor · Season 2", tvTarget = TvTarget(2, 0)),
+            releasePickerRequestFor(
+                JobLink(
+                    mediaType = "tv",
+                    libraryId = "s1",
+                    title = "Andor",
+                    episodes = listOf(EpisodeRef(2, 1), EpisodeRef(2, 2)),
+                ),
+            ),
+        )
+        assertEquals(
+            ReleasePickerRequest(libraryId = "s1", label = "Andor · Specials", tvTarget = TvTarget(0, 0)),
+            releasePickerRequestFor(
+                JobLink(
+                    mediaType = "series",
+                    libraryId = "s1",
+                    title = "Andor",
+                    episodes = listOf(EpisodeRef(0, 1), EpisodeRef(0, 2)),
+                ),
+            ),
+        )
+        assertEquals(
+            ReleasePickerRequest(libraryId = "s1", label = "Andor", tvTarget = TvTarget(-1, 0)),
+            releasePickerRequestFor(
+                JobLink(
+                    mediaType = "tv",
+                    libraryId = "s1",
+                    title = "Andor",
+                    episodes = listOf(EpisodeRef(1, 1), EpisodeRef(2, 1)),
+                ),
+            ),
+        )
+        assertNull(releasePickerRequestFor(JobLink(mediaType = "music", libraryId = "a1", title = "Discovery")))
+        assertNull(releasePickerRequestFor(JobLink(mediaType = "movie", libraryId = "", title = "Missing ID")))
+        assertNull(releasePickerRequestFor(null))
+    }
+
+    @Test
+    fun failedJobUsesCleanFailureMessageAndStatusPill() {
+        val transfer = fromJob(
+            DownloadJob(
+                id = "job-missing",
+                title = "Movie.2026.2160p",
+                status = "failed",
+                error = "too many missing articles (42 damaged blocks exceed 10 available PAR2 repair blocks)",
+            ),
+            paused = false,
+        )
+        assertEquals(TransferGroup.Attention, transfer.group)
+        assertEquals("Failed", transfer.status.label)
+        assertEquals("Too many articles are missing for PAR2 repair to rebuild this release.", transfer.error)
     }
 
 }

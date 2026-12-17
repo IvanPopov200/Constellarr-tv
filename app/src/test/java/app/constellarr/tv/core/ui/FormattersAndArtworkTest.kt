@@ -96,7 +96,38 @@ class FormattersAndArtworkTest {
         assertEquals(StatusModel("Unmonitored", StatusTone.Faint, false), StatusModel.statusForLibraryWord("unmonitored"))
         assertEquals(StatusModel("Paused", StatusTone.Neutral, false), StatusModel.statusForLibraryWord("paused"))
         assertEquals(StatusModel("Queued", StatusTone.Neutral, false), StatusModel.statusForLibraryWord("queued"))
+        assertEquals(StatusModel("Failed — Disk full", StatusTone.Destructive, false), StatusModel.statusForLibraryWord("import-failed", error = "disk full"))
         assertNull(StatusModel.statusForLibraryWord("   "))
+    }
+
+    @Test
+    fun formatFailureReasonCoversBackendErrors() {
+        assertEquals(
+            "Too many articles are missing for PAR2 repair to rebuild this release.",
+            formatFailureReason("too many missing articles (42 damaged blocks exceed 10 available PAR2 repair blocks)"),
+        )
+        assertEquals(
+            "This release is missing or incomplete on the configured Usenet servers.",
+            formatFailureReason("too many missing articles: release is unavailable on the configured Usenet servers"),
+        )
+        assertEquals(
+            "This release is missing or incomplete on the configured Usenet servers.",
+            formatFailureReason("too many missing articles on the configured Usenet servers"),
+        )
+        assertEquals(
+            "Some articles are missing and the release has no repair data.",
+            formatFailureReason("3 missing segment(s) and no PAR2; retry the download"),
+        )
+        assertEquals(
+            "Some articles are missing and repair could not rebuild them.",
+            formatFailureReason("4 missing segment(s) and PAR2 recovery could not repair"),
+        )
+        assertEquals(
+            "Release rejected and blocklisted.",
+            formatFailureReason("release rejected by user"),
+        )
+        assertEquals("Disk full", formatFailureReason("disk full; retry the download"))
+        assertEquals("", formatFailureReason("   "))
     }
 
     @Test

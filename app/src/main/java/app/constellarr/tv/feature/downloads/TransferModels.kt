@@ -5,11 +5,13 @@ import app.constellarr.tv.core.api.DownloadStorage
 import app.constellarr.tv.core.api.DownloadsApi
 import app.constellarr.tv.core.api.JobLink
 import app.constellarr.tv.core.api.TorrentJob
+import app.constellarr.tv.core.api.TvTarget
 import app.constellarr.tv.core.ui.StatusModel
 import app.constellarr.tv.core.ui.StatusTone
 import app.constellarr.tv.core.ui.formatBytes
 import app.constellarr.tv.core.ui.formatDuration
 import app.constellarr.tv.core.ui.formatEpisodeCode
+import app.constellarr.tv.core.ui.formatFailureReason
 import app.constellarr.tv.core.ui.formatSpeed
 import java.time.Instant
 import java.time.LocalDateTime
@@ -58,6 +60,44 @@ data class TransferQueue(
     val finished: List<Transfer>,
 )
 
+data class ReleasePickerRequest(
+    val libraryId: String,
+    val label: String,
+    val tvTarget: TvTarget? = null,
+)
+
+fun releasePickerRequestFor(link: JobLink?): ReleasePickerRequest? {
+    if (link == null || link.libraryId.isBlank()) return null
+    return when (link.mediaType) {
+        "movie" -> ReleasePickerRequest(
+            libraryId = link.libraryId,
+            label = link.title.ifBlank { "Movie" },
+            tvTarget = null,
+        )
+        "tv", "series" -> {
+            val episodes = link.episodes
+            val seasons = episodes.map { it.season }.distinct()
+            val target = when {
+                episodes.size == 1 -> TvTarget(season = episodes[0].season, episode = episodes[0].episode)
+                seasons.size == 1 -> TvTarget(season = seasons[0], episode = 0)
+                else -> TvTarget(season = -1, episode = 0)
+            }
+            val baseTitle = link.title.ifBlank { "Series" }
+            val label = when {
+                target.episode > 0 -> "$baseTitle · ${formatEpisodeCode(target.season, target.episode)}"
+                target.season >= 0 -> "$baseTitle · ${if (target.season == 0) "Specials" else "Season ${target.season}"}"
+                else -> baseTitle
+            }
+            ReleasePickerRequest(
+                libraryId = link.libraryId,
+                label = label,
+                tvTarget = target,
+            )
+        }
+        else -> null
+    }
+}
+
 private val HELD_STATUS = StatusModel(label = "Held", tone = StatusTone.Neutral)
 private val FINISHED_STATUS = StatusModel(label = "Finished", tone = StatusTone.Neutral)
 private val SEEDING_STATUS = StatusModel(label = "Seeding", tone = StatusTone.Neutral)
@@ -65,19 +105,12 @@ private val CANCELLED_STATUS = StatusModel(label = "Cancelled", tone = StatusTon
 private val REPLACED_FAILED_STATUS = StatusModel(label = "Failed", tone = StatusTone.Faint)
 
 private const val IMPORT_FAILED_MESSAGE = "The library could not import this download."
-private val RETRY_SUFFIX_REGEX = Regex("; retry the download$", RegexOption.IGNORE_CASE)
 
 private fun stage(label: String, live: Boolean = false): StatusModel =
     if (live) StatusModel(label = label, tone = StatusTone.Signal, live = true)
     else StatusModel(label = label, tone = StatusTone.Neutral)
 
-fun sentence(text: String): String {
-    val trimmed = text.trim().replace(RETRY_SUFFIX_REGEX, "")
-    if (trimmed.isEmpty()) return ""
-    return trimmed.replaceFirstChar { ch ->
-        if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
-    }
-}
+fun sentence(text: String): String = formatFailureReason(text)
 
 fun linkLabel(link: JobLink): String {
     if (link.mediaType == "music") {
@@ -108,7 +141,7 @@ private data class FinishedStage(
 private fun finishedStage(link: JobLink?): FinishedStage = when (link?.import) {
     "pending" -> FinishedStage(status = StatusModel.importing, group = TransferGroup.Active)
     "failed" -> FinishedStage(
-        status = StatusModel.failed(IMPORT_FAILED_MESSAGE),
+        status = StatusModel.failed(),
         group = TransferGroup.Attention,
         error = IMPORT_FAILED_MESSAGE,
     )
@@ -174,7 +207,7 @@ fun fromJob(job: DownloadJob, paused: Boolean): Transfer {
         "failed" -> if (job.replaced) {
             base.copy(status = REPLACED_FAILED_STATUS, group = TransferGroup.Finished, percent = null)
         } else {
-            base.copy(status = StatusModel.failed(error), group = TransferGroup.Attention, percent = null)
+            base.copy(status = StatusModel.failed(), group = TransferGroup.Attention, percent = null)
         }
         "completed" -> {
             val next = finishedStage(job.link)
@@ -232,7 +265,7 @@ fun fromTorrent(job: TorrentJob, paused: Boolean): Transfer {
         return base.copy(status = stage("Extracting", live = true), group = TransferGroup.Active, percent = percent)
     }
     if (processing == "failed") {
-        return base.copy(status = StatusModel.failed(error), group = TransferGroup.Attention, percent = null)
+        return base.copy(status = StatusModel.failed(), group = TransferGroup.Attention, percent = null)
     }
     if (paused && (job.status == "queued" || job.status == "downloading")) {
         return base.copy(status = HELD_STATUS, group = TransferGroup.Active, percent = percent)
@@ -261,7 +294,7 @@ fun fromTorrent(job: TorrentJob, paused: Boolean): Transfer {
             }
         }
         "cancelled" -> base.copy(status = CANCELLED_STATUS, group = TransferGroup.Finished, percent = null)
-        "failed" -> base.copy(status = StatusModel.failed(error), group = TransferGroup.Attention, percent = null)
+        "failed" -> base.copy(status = StatusModel.failed(), group = TransferGroup.Attention, percent = null)
         "completed" -> {
             val next = finishedStage(job.link)
             base.copy(

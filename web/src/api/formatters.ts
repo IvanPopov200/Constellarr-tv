@@ -172,6 +172,7 @@ export function statusForLibraryWord(
     case "unmonitored":
       return { label: "Unmonitored", tone: "faint" };
     case "failed":
+    case "import_failed":
     case "error": {
       const reason = options.error?.trim();
       return { label: reason ? `Failed — ${reason}` : "Failed", tone: "destructive" };
