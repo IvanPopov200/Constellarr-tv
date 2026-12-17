@@ -73,7 +73,12 @@ fs.copyFileSync(
 
 // Stamp version into config.xml and sanity-check required public-store elements.
 let configXml = fs.readFileSync(path.join(__dirname, "config.xml"), "utf8");
-configXml = configXml.replace(/version="[^"]+"/, `version="${version}"`);
+// The XML declaration has its own version. Only stamp the widget's version.
+const widgetVersion = /(<widget\b[^>]*?\s)version="[^"]+"/;
+if (!widgetVersion.test(configXml)) {
+  throw new Error("Invalid Tizen config.xml: missing widget version.");
+}
+configXml = configXml.replace(widgetVersion, `$1version="${version}"`);
 if (!configXml.includes("<tizen:profile name=\"tv-samsung\"/>")) {
   console.error("Invalid Tizen config.xml: missing tv-samsung profile.");
   process.exit(1);

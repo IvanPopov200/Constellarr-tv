@@ -54,4 +54,13 @@ jobs:
         run: |
           npm install -g @webos-tools/cli
           npm run package:webos:store
-          npm run package:tizen:store
+          VITE_APP_VERSION=1.2.3 npm run package:tizen:store
+          python3 - <<'PY'
+          from xml.dom.minidom import parseString
+          from zipfile import ZipFile
+
+          with ZipFile("build/tizen/constellarr-tv-1.2.3-tizen-store-unsigned.wgt") as package:
+              config = parseString(package.read("config.xml"))
+              assert config.version == "1.0", "Unexpected XML declaration version"
+              assert config.documentElement.getAttribute("version") == "1.2.3", "Incorrect Tizen widget version"
+          PY
