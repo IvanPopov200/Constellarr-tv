@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { resolveArtwork } from "./artwork";
+import { DiscoveryApi, type ExploreCard } from "./discovery";
+import { RequestsApi, type MediaRequest } from "./requests";
+import { ArtworkBlobCache, resolveArtwork } from "./artwork";
 import { ApiClient, type FetchLike } from "./client";
 import { parseSseBuffer, type ServerEvent, streamEvents } from "./events";
 import {
@@ -86,10 +88,10 @@ describe("ApiClient security and error handling", () => {
     });
 
     const client = new ApiClient({ serverUrl: "http://nas:8080", fetchFn: mockFetch });
-    await client.post("/downloads/pause");
+    await client.post("/movies/m1/search");
 
     expect(mockFetch).toHaveBeenCalledWith(
-      "http://nas:8080/api/v1/downloads/pause",
+      "http://nas:8080/api/v1/movies/m1/search",
       expect.objectContaining({
         method: "POST",
         body: "{}",
@@ -98,6 +100,50 @@ describe("ApiClient security and error handling", () => {
         }),
       }),
     );
+  });
+
+  it("sends selected seasons for requests and only manual search for direct selection", async () => {
+    const fetchFn = vi.fn<FetchLike>(async () => new Response("{}"));
+    const client = new ApiClient({ serverUrl: "https://tv.example.test", fetchFn });
+    const show = { mediaType: "tv", tmdbId: 7 } as ExploreCard;
+    await DiscoveryApi.acquire(client, show, false, [2, 1]);
+    await DiscoveryApi.acquire(client, show, true, [2, 1]);
+    expect(fetchFn.mock.calls.map(([, options]) => JSON.parse(String(options?.body)))).toEqual([
+      { mediaType: "tv", tmdbId: 7, action: "request", seasons: [1, 2] },
+      { mediaType: "tv", tmdbId: 7, action: "add", search: "manual" },
+    ]);
+  });
+
+  it("rechecks the scope of an approval before sending a manual decision", async () => {
+    const request = { id: "r", status: "pending", seasons: [1], delivery: {} } as MediaRequest;
+    const fetchFn = vi.fn<FetchLike>(async () => new Response(JSON.stringify({ request })));
+    const client = new ApiClient({ serverUrl: "https://tv.example.test", fetchFn });
+    await expect(RequestsApi.approveRequest(client, { ...request, seasons: [1, 2] }, true))
+      .rejects.toMatchObject({ status: 409 });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    await RequestsApi.approveRequest(client, request, true);
+    expect(fetchFn).toHaveBeenLastCalledWith("https://tv.example.test/api/v1/requests/r/approve",
+      expect.objectContaining({ credentials: "omit", method: "POST", body: '{"search":"manual"}' }));
+  });
+
+  it("resumes a saved manual approval without asking to change library settings", async () => {
+    const request = { id: "r", status: "approving", delivery: { approval: { manual: true, monitored: true } } } as MediaRequest;
+    const fetchFn = vi.fn<FetchLike>(async () => new Response(JSON.stringify({ request })));
+    const client = new ApiClient({ serverUrl: "https://tv.example.test", fetchFn });
+    await RequestsApi.approveRequest(client, request, true);
+    expect(fetchFn).toHaveBeenLastCalledWith("https://tv.example.test/api/v1/requests/r/approve",
+      expect.objectContaining({ method: "POST", body: "{}" }));
+  });
+
+  it("retries a transient poster outage once and leaves missing artwork alone", async () => {
+    const fetchFn = vi.fn<FetchLike>(async () => new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 502 }));
+    const cache = new ArtworkBlobCache({ fetchFn });
+    const image = resolveArtwork("https://tv.example.test", "demo", "/api/v1/movie-poster", 320)!;
+    expect(await cache.resolveUrl(image)).toBeNull();
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(await cache.resolveUrl(image)).toBeNull();
+    expect(fetchFn).toHaveBeenCalledTimes(3);
   });
 
   it("normalizes /tv summary payloads with omitted episodes while retaining summary counts", async () => {

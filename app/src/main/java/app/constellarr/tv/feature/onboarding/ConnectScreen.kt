@@ -196,22 +196,12 @@ fun ConnectScreen(
                         )
                         SavedConnection(serverUrl = serverUrl, token = access.token, minted = true)
                     }
-                    ConnectMethod.Local -> {
+                    ConnectMethod.Local, ConnectMethod.Jellyfin -> {
                         val access = AuthApi.signIn(
                             client = ApiClient(serverUrl),
                             name = submittedName,
                             password = submittedPassword,
-                            method = SignInMethod.Local,
-                            device = device,
-                        )
-                        SavedConnection(serverUrl = serverUrl, token = access.token, minted = true)
-                    }
-                    ConnectMethod.Jellyfin -> {
-                        val access = AuthApi.signIn(
-                            client = ApiClient(serverUrl),
-                            name = submittedName,
-                            password = submittedPassword,
-                            method = SignInMethod.Jellyfin,
+                            method = if (method == ConnectMethod.Jellyfin) SignInMethod.Jellyfin else SignInMethod.Local,
                             device = device,
                         )
                         SavedConnection(serverUrl = serverUrl, token = access.token, minted = true)
@@ -489,20 +479,20 @@ fun ConnectScreen(
                                         username = next
                                         signInError = null
                                     },
-                                    label = if (method == ConnectMethod.Jellyfin) "Jellyfin name" else "Name",
+                                    label = "Account name",
                                     imeAction = ImeAction.Next,
                                     onImeAction = { focusManager.moveFocus(FocusDirection.Down) },
                                 )
                                 TvOnboardingSecretField(
                                     state = passwordState,
-                                    label = "Password",
+                                    label = if (method == ConnectMethod.Jellyfin) "Password (if set)" else "Password",
                                     imeAction = ImeAction.Go,
                                     onImeAction = { requestSubmit(currentServer, method) },
                                 )
                             }
                             ConnectMethod.Token -> {
                                 Text(
-                                    text = "Paste an API token or setup text copied from Settings in the web app. Signing out later only forgets a pasted token.",
+                                    text = "Paste an API token or setup text copied from Settings in the web app. For playback, use a pairing code or account.",
                                     style = ConstellarrType.Body.copy(color = ConstellarrColors.MutedForeground),
                                 )
                                 TvOnboardingSecretField(

@@ -205,6 +205,18 @@ fun AccountScreen(
                 )
             }
 
+            AccountDetailRow("Jellyfin", when {
+                user == null -> "Checking…"
+                user.jellyfinRemoved -> "Account removed"
+                user.jellyfinId.isBlank() -> "Not linked"
+                else -> "Linked"
+            })
+            Row(horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md)) {
+                app.constellarr.tv.core.ui.ExternalButton("Support", "https://constellarr.stream/support/")
+                app.constellarr.tv.core.ui.ExternalButton("Privacy", "https://constellarr.stream/privacy/")
+                app.constellarr.tv.core.ui.ExternalButton("Terms", "https://constellarr.stream/terms/")
+            }
+
             Column(verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm)) {
                 Text(
                     text = "Playback",

@@ -19,13 +19,13 @@ packaged web application targeting **LG webOS TV** (`.ipk`) and **Samsung Tizen 
 
 ## Constellarr Server Prerequisite (CORS)
 
-Packaged webOS (`.ipk`) and Tizen (`.wgt`) apps run from `file://` (sending `Origin: null` or `Origin: file://`).
-Because authenticated requests include `Authorization: Bearer ...` and `Content-Type: application/json`, the Constellarr server must reply to `/api/v1/*` requests (including `OPTIONS` preflights) with:
+Packaged webOS and Tizen apps load from `file://`. The current main server rejects cross-site browser requests. Sending extra response headers alone cannot make pairing work. Use an existing TV-compatible endpoint or put a dedicated TV origin on the trusted LAN or VPN. Keep the main web origin and its browser protections unchanged.
 
-- `Access-Control-Allow-Origin: *` (or echoing `Origin: null` / `file://`)
-- `Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS`
-- `Access-Control-Allow-Headers: Authorization, Content-Type, Accept`
-- `Access-Control-Expose-Headers: X-Indexer-Failures`
+[Example Caddy configuration](Caddyfile.tv) for the server operator
+
+1. Restrict the listener to the trusted network. Replace the example hostname and fixed upstream address. Use HTTPS with a certificate trusted by the TV. Keep Caddy's admin endpoint private.
+2. Use the dedicated address on the TV. The example accepts the packaged origins `null` and `file://`, answers preflights and forwards the listed API methods only. **An opaque origin does not identify a trusted app.** The proxy removes cookies, requires explicit bearer credentials except for server status and device sign-in, and leaves account permission checks to Constellarr. Never install these rules on the main browser origin.
+3. Check pairing, Home and live events. The Jellyfin address returned by the server must also be reachable from the TV and allow the relevant playback requests. The example handles Constellarr traffic only. No proxy is required for native Android TV.
 
 ## 4-Tier Smart TV Playback Pipeline
 

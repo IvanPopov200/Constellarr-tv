@@ -1,7 +1,5 @@
 package app.constellarr.tv.feature.explore
 
-import app.constellarr.tv.core.api.AddChoice
-import app.constellarr.tv.core.api.AddOptions
 import app.constellarr.tv.core.api.ApiError
 import app.constellarr.tv.core.api.ApiErrorKind
 import app.constellarr.tv.core.api.DeliveryState
@@ -9,8 +7,6 @@ import app.constellarr.tv.core.api.ExploreCard
 import app.constellarr.tv.core.api.ExploreRow
 import app.constellarr.tv.core.api.MediaRequest
 import app.constellarr.tv.core.api.Permissions
-import app.constellarr.tv.core.api.QualityProfile
-import app.constellarr.tv.core.api.RootFolder
 import app.constellarr.tv.core.api.ServerEvent
 import app.constellarr.tv.core.ui.StatusModel
 import app.constellarr.tv.core.ui.StatusTone
@@ -47,26 +43,14 @@ class ExploreStateTest {
     }
 
     @Test
-    fun resolveTitleActionFollowsPermissionPrecedence() {
-        val inLibrary = ExploreCard(libraryId = "mov-1", requestId = "req-1")
-        assertEquals(TitleAction.Library, resolveTitleAction(inLibrary) { false })
-
-        val notInLibrary = ExploreCard(requestId = "req-1")
-        assertEquals(
-            TitleAction.Add,
-            resolveTitleAction(notInLibrary) { it == Permissions.LIBRARY_WRITE },
-        )
-        assertEquals(
-            TitleAction.Requested,
-            resolveTitleAction(notInLibrary) { it == Permissions.REQUESTS_WRITE },
-        )
-
-        val unrequested = ExploreCard()
-        assertEquals(
-            TitleAction.Request,
-            resolveTitleAction(unrequested) { it == Permissions.REQUESTS_WRITE },
-        )
-        assertEquals(TitleAction.None, resolveTitleAction(unrequested) { it == Permissions.LIBRARY_READ })
+    fun weeklyRankingAndGenreFiltersKeepDifferentMediaWithTheSameId() {
+        val week = (1..15).map { ExploreCard(tmdbId = it, rating = 8.0, genres = listOf("Drama")) }
+        val series = week.first().copy(mediaType = "tv")
+        val rows = listOf(ExploreRow("trending-week", cards = week), ExploreRow("service", cards = listOf(series, week.first())))
+        val curated = curateExplore(rows, null)
+        assertEquals(week.take(10), curated.first().cards)
+        assertEquals(week + series, filterExploreRows(rows, ExploreKindFilter.All, "Drama").single().cards)
+        assertTrue(filterExploreRows(rows, ExploreKindFilter.All, "Comedy").isEmpty())
     }
 
     @Test
@@ -118,28 +102,6 @@ class ExploreStateTest {
         val tvRows = filterExploreRows(rows, ExploreKindFilter.Tv)
         assertEquals(1, tvRows.size)
         assertEquals(listOf(2), tvRows.first().cards.map { it.tmdbId })
-    }
-
-    @Test
-    fun describeAddExplainsProfileFolderAndSearchBehavior() {
-        val options = AddOptions(
-            profiles = listOf(QualityProfile(id = "p1", name = "4K HDR")),
-            roots = listOf(RootFolder(id = "r1", path = "/media/movies")),
-        )
-        val movieSearch = describeAdd(
-            title = "Dune",
-            choice = AddChoice.Movie(profileId = "p1", rootId = "r1", monitored = true, search = true),
-            options = options,
-        )
-        assertTrue(movieSearch.contains("4K HDR quality"))
-        assertTrue(movieSearch.contains("in /media/movies"))
-        assertTrue(movieSearch.contains("download the best release"))
-
-        val tvUnmonitored = describeAdd(
-            title = "Severance",
-            choice = AddChoice.Tv(monitor = "none", search = false),
-        )
-        assertTrue(tvUnmonitored.contains("Nothing is downloaded"))
     }
 
     @Test

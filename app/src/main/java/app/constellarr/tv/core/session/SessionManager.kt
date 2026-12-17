@@ -257,9 +257,7 @@ class SessionManager(
         if (sseJob?.isActive != true) {
             startSseFor(current.connection, current.api)
         }
-        if (current.user == null || current.unreachable) {
-            recheckAuth()
-        }
+        recheckAuth()
     }
 
     fun onBackground() {

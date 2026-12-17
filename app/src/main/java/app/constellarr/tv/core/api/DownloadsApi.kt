@@ -150,9 +150,11 @@ data class DownloadStorage(
 )
 
 @Serializable
-data class RemoveTorrentResult(
-    val id: String = "",
-    val filesRemoved: Boolean = false,
+data class SubtitleJob(
+    val kind: String = "",
+    val language: String = "",
+    val progress: Int = 0,
+    val status: String = "",
 )
 
 @Serializable
@@ -190,7 +192,6 @@ fun patchTorrentJobs(torrents: List<TorrentJob>, progress: TransferProgress): Li
 object DownloadsApi {
     const val HISTORY_LIMIT = 25
 
-    private fun jobPath(id: String): String = "/downloads/${encodeUriComponent(id)}"
     private fun torrentPath(id: String): String = "/torrents/${encodeUriComponent(id)}"
 
     suspend fun listDownloads(client: ApiClient, limit: Int = HISTORY_LIMIT): List<DownloadJob> =
@@ -222,33 +223,6 @@ object DownloadsApi {
     suspend fun getStorage(client: ApiClient): DownloadStorage =
         client.get("/downloads/storage")
 
-    suspend fun pauseAll(client: ApiClient): TransferPolicy =
-        client.post("/downloads/pause")
-
-    suspend fun resumeAll(client: ApiClient): TransferPolicy =
-        client.post("/downloads/resume")
-
-    suspend fun pauseDownload(client: ApiClient, id: String): DownloadJob =
-        client.post("${jobPath(id)}/pause")
-
-    suspend fun resumeDownload(client: ApiClient, id: String): DownloadJob =
-        client.post("${jobPath(id)}/resume")
-
-    suspend fun retryDownload(client: ApiClient, id: String): DownloadJob =
-        client.post("${jobPath(id)}/retry")
-
-    suspend fun cancelDownload(client: ApiClient, id: String): DownloadJob =
-        client.post("${jobPath(id)}/cancel")
-
-    suspend fun pauseTorrent(client: ApiClient, id: String): TorrentJob =
-        client.post("${torrentPath(id)}/pause")
-
-    suspend fun resumeTorrent(client: ApiClient, id: String): TorrentJob =
-        client.post("${torrentPath(id)}/resume")
-
-    suspend fun cancelTorrent(client: ApiClient, id: String): TorrentJob =
-        client.post("${torrentPath(id)}/cancel")
-
-    suspend fun removeTorrent(client: ApiClient, id: String, deleteFiles: Boolean): RemoveTorrentResult =
-        client.delete(torrentPath(id), query = mapOf("files" to deleteFiles))
+    suspend fun activeSubtitles(client: ApiClient): List<SubtitleJob> =
+        client.get<List<SubtitleJob>?>("/subtitles/jobs", query = mapOf("active" to 1, "limit" to 3)).orEmpty()
 }

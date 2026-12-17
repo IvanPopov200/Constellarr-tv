@@ -1,8 +1,7 @@
 package app.constellarr.tv.feature.explore
 
-import app.constellarr.tv.core.api.AddChoice
-import app.constellarr.tv.core.api.AddOptions
 import app.constellarr.tv.core.api.ApiError
+import app.constellarr.tv.core.api.Tailored
 import app.constellarr.tv.core.api.ExploreCard
 import app.constellarr.tv.core.api.ExploreRow
 import app.constellarr.tv.core.api.MediaRequest
@@ -20,14 +19,6 @@ enum class ExploreKindFilter(val label: String, val wireValue: String?) {
     Tv("TV Series", "tv"),
 }
 
-enum class TitleAction {
-    Library,
-    Add,
-    Request,
-    Requested,
-    None,
-}
-
 enum class RequestFilterTab(val label: String) {
     All("All"),
     Pending("Pending"),
@@ -41,26 +32,7 @@ data class RequestStateDisplay(
     val detail: String? = null,
 )
 
-private val EXPLORE_TOPICS = setOf("movies", "tv", "requests")
-
-private val MONITOR_LABELS = mapOf(
-    "all" to "every episode",
-    "future" to "episodes that air from now on",
-    "none" to "no episodes",
-    "missing" to "episodes without a file",
-    "existing" to "episodes that already have a file",
-    "first" to "the first season",
-    "latest" to "the latest season",
-)
-
-val SERIES_MONITOR_OPTIONS: List<Pair<String, String>> = listOf(
-    "all" to "All episodes",
-    "future" to "Future episodes",
-    "missing" to "Missing episodes",
-    "first" to "First season",
-    "latest" to "Latest season",
-    "none" to "Not monitored",
-)
+private val EXPLORE_TOPICS = setOf("movies", "tv", "requests", "recommendations")
 
 fun SessionState.SignedIn.hasPermission(permission: String): Boolean =
     user?.permissions?.contains(permission) == true
@@ -113,19 +85,41 @@ fun exploreCardStatus(card: ExploreCard): StatusModel? {
     }
 }
 
-fun resolveTitleAction(card: ExploreCard, can: (String) -> Boolean): TitleAction {
-    if (!card.libraryId.isNullOrBlank()) return TitleAction.Library
-    if (can(Permissions.LIBRARY_WRITE)) return TitleAction.Add
-    if (!card.requestId.isNullOrBlank()) return TitleAction.Requested
-    return if (can(Permissions.REQUESTS_WRITE)) TitleAction.Request else TitleAction.None
+internal fun curateExplore(rows: List<ExploreRow>, tailored: Tailored?): List<ExploreRow> {
+    val top = rows.firstOrNull { it.id == "trending-week" }?.cards.orEmpty().take(10)
+    val picks = tailored?.takeIf { it.aiConfigured }?.recommendation?.candidates.orEmpty()
+        .filter { it.verified && !it.dismissed && !it.accepted && it.mediaType in listOf("movie", "tv") }
+        .mapNotNull { pick ->
+            ExploreCard(
+                mediaType = pick.mediaType, tmdbId = pick.tmdbId?.takeIf { it > 0 } ?: return@mapNotNull null,
+                title = pick.title, year = pick.year, poster = pick.poster, backdrop = pick.backdrop,
+                overview = pick.reason, rating = pick.rating, genres = pick.genres,
+            )
+        }.distinctBy { it.mediaType to it.tmdbId }
+    val featured = pickFeaturedCards(rows).map { it.mediaType to it.tmdbId }.toSet()
+    val gems = rows.flatMap { it.cards }.distinctBy { it.mediaType to it.tmdbId }
+        .filter { it.rating >= 7.5 && it.libraryId.isNullOrBlank() && (it.mediaType to it.tmdbId) !in featured }
+        .sortedByDescending { it.rating }.take(16)
+    return buildList {
+        add(ExploreRow("trending-week", "Top 10 this week", top))
+        add(ExploreRow("for-you", "Picked for you", picks))
+        rows.find { it.id == "trending-day" }?.let { add(it) }
+        add(ExploreRow("gems", "Hidden gems", gems))
+        for (row in rows) when (row.id) {
+            "trending-week", "trending-day" -> Unit
+            "popular-movies" -> add(row.copy(title = "Featured movies"))
+            "popular-tv" -> add(row.copy(title = "Featured series"))
+            else -> add(row)
+        }
+    }.filter { it.cards.isNotEmpty() }
 }
 
-fun filterExploreRows(rows: List<ExploreRow>, filter: ExploreKindFilter): List<ExploreRow> {
-    val wire = filter.wireValue ?: return rows.filter { it.cards.isNotEmpty() }
-    return rows.mapNotNull { row ->
-        val filtered = row.cards.filter { it.mediaType == wire }
-        if (filtered.isEmpty()) null else row.copy(cards = filtered)
-    }
+fun filterExploreRows(rows: List<ExploreRow>, filter: ExploreKindFilter, genre: String = ""): List<ExploreRow> {
+    if (filter == ExploreKindFilter.All && genre.isEmpty()) return rows.filter { it.cards.isNotEmpty() }
+    val cards = rows.flatMap { it.cards }.filter {
+        (filter.wireValue == null || it.mediaType == filter.wireValue) && (genre.isEmpty() || genre in it.genres)
+    }.distinctBy { it.mediaType to it.tmdbId }
+    return if (cards.isEmpty()) emptyList() else listOf(ExploreRow("filtered", genre.ifEmpty { filter.label }, cards))
 }
 
 // Up to maxCount distinct spotlight titles, preferring cards with widescreen backdrops.
@@ -147,41 +141,6 @@ fun pickFeaturedCards(rows: List<ExploreRow>, maxCount: Int = 5): List<ExploreCa
         }
     }
     return (withBackdrop + rest).take(maxCount)
-}
-
-fun defaultAddChoice(mediaType: String): AddChoice =
-    if (mediaType == "movie") {
-        AddChoice.Movie(profileId = "", rootId = "", monitored = true, search = true)
-    } else {
-        AddChoice.Tv(profileId = "", rootId = "", monitor = "all", search = true)
-    }
-
-fun describeAdd(
-    title: String,
-    choice: AddChoice,
-    options: AddOptions? = null,
-): String {
-    val profileName = options?.profiles?.firstOrNull { it.id == choice.profileId }?.name
-    val rootPath = options?.roots?.firstOrNull { it.id == choice.rootId }?.path
-    val place = listOfNotNull(
-        profileName?.takeIf { it.isNotBlank() }?.let { "$it quality" },
-        rootPath?.takeIf { it.isNotBlank() }?.let { "in $it" },
-    ).joinToString(", ")
-    val added = "$title will be added to the library" + if (place.isNotEmpty()) " with $place" else ""
-    return when (choice) {
-        is AddChoice.Movie -> when {
-            choice.search -> "$added. Constellarr will search for it and download the best release."
-            choice.monitored -> "$added and wait in Wanted until you choose a release."
-            else -> "$added, not monitored. Nothing is downloaded."
-        }
-
-        is AddChoice.Tv -> if (choice.monitor == "none") {
-            "$added, not monitored. Nothing is downloaded."
-        } else {
-            val scope = MONITOR_LABELS[choice.monitor] ?: "monitored episodes"
-            "$added. Constellarr will search for $scope and download them."
-        }
-    }
 }
 
 private fun sentence(text: String?): String? {
@@ -286,13 +245,22 @@ fun canOpenRequestInLibrary(request: MediaRequest): Boolean =
         request.delivery.phase != "removed" &&
         (request.mediaType == "movie" || request.mediaType == "tv")
 
+internal fun ExploreCard.canRequest(signedIn: SessionState.SignedIn): Boolean =
+    signedIn.hasPermission(Permissions.REQUESTS_WRITE) && libraryStatus != "available" &&
+        (requestId.isNullOrBlank() || requestSeasons.isNotEmpty() || requestStatus in listOf("rejected", "cancelled"))
+
+// Keep the request action reachable for catalogued titles that have no files yet.
+internal fun ExploreCard.libraryShortcut(signedIn: SessionState.SignedIn): String? =
+    libraryId?.takeIf { it.isNotBlank() && !canRequest(signedIn) }
+
 internal fun openExploreCard(
+    signedIn: SessionState.SignedIn,
     card: ExploreCard,
     onOpenMovie: (String) -> Unit,
     onOpenSeries: (String) -> Unit,
     onOpenExploreTitle: (String, Int) -> Unit,
 ) {
-    val libraryId = card.libraryId?.takeIf { it.isNotBlank() }
+    val libraryId = card.libraryShortcut(signedIn)
     if (libraryId != null) {
         if (card.mediaType == "movie") onOpenMovie(libraryId) else onOpenSeries(libraryId)
     } else {

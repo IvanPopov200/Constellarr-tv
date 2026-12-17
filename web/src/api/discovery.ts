@@ -19,10 +19,22 @@ export interface ExploreCard {
   backdrop: string;
   rating: number;
   libraryId?: string | null;
+  genres?: string[];
+  requestSeasons?: number[];
   libraryStatus?: string | null;
   progress?: number | null;
   requestId?: string | null;
   requestStatus?: string | null;
+}
+
+export function canRequestTitle(card: ExploreCard): boolean {
+  return card.libraryStatus !== "available" &&
+    (!card.requestId || Boolean(card.requestSeasons?.length) || ["rejected", "cancelled"].includes(card.requestStatus ?? ""));
+}
+
+// Keep the request action reachable for catalogued titles that have no files yet.
+export function libraryShortcut(card: ExploreCard, canRequest: boolean) {
+  return canRequest && canRequestTitle(card) ? undefined : card.libraryId?.trim();
 }
 
 export interface ExploreRow {
@@ -58,6 +70,7 @@ export interface TitleView {
   backdrop: string;
   studio: string;
   keywords: string[];
+  seasons?: { number: number; name: string }[] | null;
   trailers: TitleTrailer[];
   people: TitlePerson[];
   permissions: DiscoveryPermissions;
@@ -75,36 +88,25 @@ export interface SearchTitle {
   plot: string;
 }
 
-export interface QualityProfile {
-  id: string;
-  name: string;
+export interface Pick {
+  mediaType: "movie" | "tv";
+  title: string;
+  year?: number;
+  poster: string;
+  reason: string;
+  rating?: number;
 }
 
-export interface RootFolder {
-  id: string;
-  path: string;
+export type LibraryPick = Pick & { libraryId: string };
+export type Candidate = Pick & {
+  tmdbId?: number; verified: boolean; accepted: boolean; dismissed?: boolean;
+  backdrop?: string; genres?: string[];
+};
+export interface Tailored {
+  aiConfigured: boolean;
+  refreshing: boolean;
+  recommendation: { candidates: Candidate[] | null } | null;
 }
-
-export interface AddOptions {
-  profiles: QualityProfile[];
-  roots: RootFolder[];
-}
-
-export type AddChoice =
-  | {
-      kind: "movie";
-      profileId?: string;
-      rootId?: string;
-      monitored?: boolean;
-      search?: boolean;
-    }
-  | {
-      kind: "tv";
-      profileId?: string;
-      rootId?: string;
-      monitor?: string;
-      search?: boolean;
-    };
 
 const REGION_REGEX = /^[A-Za-z]{2}$/;
 
@@ -152,63 +154,20 @@ export const DiscoveryApi = {
     return (await client.get<SearchTitle[] | null>(path, { query: { q: query.trim() }, signal })) ?? [];
   },
 
-  requestTitle(client: ApiClient, mediaType: string, tmdbId: number): Promise<ExploreCard> {
-    return client.post<ExploreCard>("/explore", { mediaType, tmdbId, action: "request" });
-  },
-
-  // Profiles and roots require settings.read; fall back to empty lists so server defaults apply.
-  async getAddOptions(client: ApiClient, mediaType: string, signal?: AbortSignal): Promise<AddOptions> {
-    const configPath = mediaType === "movie" ? "/movie-config" : "/tv-config";
-    const [profiles, roots] = await Promise.all([
-      client
-        .get<QualityProfile[] | null>("/movie-profiles", { signal })
-        .then((res) => res ?? [])
-        .catch(() => [] as QualityProfile[]),
-      client
-        .get<{ rootFolders?: RootFolder[] } | null>(configPath, { signal })
-        .then((res) => res?.rootFolders ?? [])
-        .catch(() => [] as RootFolder[]),
-    ]);
-    return { profiles, roots };
-  },
-
-  async addTitle(
-    client: ApiClient,
-    card: ExploreCard,
-    imdbId: string,
-    choice: AddChoice,
-  ): Promise<string> {
-    const metadata = {
-      imdbId,
-      title: card.title,
-      year: card.year ?? 0,
-      type: card.mediaType === "movie" ? "movie" : "series",
-      poster: card.poster,
-    };
-
-    if (choice.kind === "movie") {
-      const search = choice.search ?? true;
-      const monitored = (choice.monitored ?? true) || search;
-      const res = await client.post<{ id: string }>("/movies", {
-        imdbId,
-        metadata,
-        profileId: choice.profileId ?? "",
-        rootId: choice.rootId ?? "",
-        monitored,
-        autoDownload: monitored && search,
-      });
-      return res.id;
-    }
-
-    const monitor = choice.monitor ?? "all";
-    const res = await client.post<{ id: string }>("/tv", {
-      imdbId,
-      metadata,
-      profileId: choice.profileId ?? "",
-      rootId: choice.rootId ?? "",
-      monitored: monitor !== "none",
-      monitorMode: monitor,
+  acquire(client: ApiClient, card: ExploreCard, manual: boolean, seasons: number[]) {
+    return client.post<ExploreCard>("/explore", {
+      mediaType: card.mediaType, tmdbId: card.tmdbId,
+      action: manual ? "add" : "request",
+      search: manual ? "manual" : undefined,
+      seasons: !manual && card.mediaType === "tv" && seasons.length ? [...seasons].sort((a, b) => a - b) : undefined,
     });
-    return res.id;
+  },
+
+  async search(client: ApiClient, q: string, signal: AbortSignal) {
+    return (await client.get<{ cards: ExploreCard[] | null }>("/explore/search", {query: { q }, signal})).cards ?? [];
+  },
+
+  tailored(client: ApiClient, signal: AbortSignal) {
+    return client.get<Tailored>("/explore/tailored", {signal});
   },
 };

@@ -1,0 +1,77 @@
+(tv_api) {
+	reverse_proxy 127.0.0.1:8080 {
+		header_up -Cookie
+		header_up -Origin
+		header_up -Sec-Fetch-Site
+		header_up -Referer
+		header_down -Set-Cookie
+		header_down -Access-Control-Allow-Credentials
+	}
+}
+
+# Optional dedicated listener for packaged TV clients on a trusted LAN or VPN.
+# Point the TV at this origin only. Leave the main browser origin unchanged.
+https://tv.example.test {
+	@packaged header_regexp packaged Origin ^(null|file://)$
+	handle @packaged {
+		header {
+			Access-Control-Allow-Origin "{http.request.header.Origin}"
+			Access-Control-Allow-Methods "GET, POST, DELETE, OPTIONS"
+			Access-Control-Allow-Headers "Authorization, Content-Type, Accept"
+			Access-Control-Expose-Headers "X-Indexer-Failures"
+			+Vary Origin
+			Cache-Control "no-store"
+		}
+		@preflight {
+			method OPTIONS
+			path /api/v1/*
+		}
+
+		@status {
+			method GET
+			path /api/v1/auth/status
+		}
+		@signin {
+			method POST
+			path /api/v1/auth/devices /api/v1/auth/devices/pair
+			header Content-Type application/json*
+		}
+		@read {
+			method GET
+			header Authorization "Bearer *"
+			path_regexp read ^/api/v1/(auth/me|events|home/jellyfin|ai/status|operations/alerts|subtitles/jobs|downloads(/(storage|policy))?|torrents(/[^/]+)?|requests(/[^/]+)?|explore(/(title(/rows)?|search|tailored))?|movie-poster|tmdb-image/[^/]+/[^/]+|playback/session|(movies|tv)(/[^/]+(/history|/playback|/episodes/[^/]+/playback)?)?)$
+		}
+		@write {
+			method POST
+			header Authorization "Bearer *"
+			header Content-Type application/json*
+			path_regexp write ^/api/v1/(playback/session|home/watch-tonight|explore|requests/[^/]+/(approve|reject|cancel)|(movies|tv)/[^/]+/(search|grab))$
+		}
+		@signout {
+			method DELETE
+			header Authorization "Bearer *"
+			path /api/v1/auth/devices/current
+		}
+
+		route {
+			respond @preflight 204
+			handle @status {
+				import tv_api
+			}
+			handle @signin {
+				import tv_api
+			}
+			handle @read {
+				import tv_api
+			}
+			handle @write {
+				import tv_api
+			}
+			handle @signout {
+				import tv_api
+			}
+			respond 403
+		}
+	}
+	respond 403
+}

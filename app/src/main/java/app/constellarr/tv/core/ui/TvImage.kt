@@ -28,6 +28,14 @@ internal object ArtworkImageLoader {
     fun createNoRedirectOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
         .followRedirects(false)
         .followSslRedirects(false)
+        .addInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            // The upstream artwork proxy can be briefly unavailable. Missing artwork (404) is final.
+            if (response.code in 502..504 && response.header("Retry-After") == null) {
+                response.close()
+                chain.proceed(chain.request())
+            } else response
+        }
         .build()
 
     fun get(context: Context): ImageLoader {

@@ -406,6 +406,7 @@ fun HomeScreen(
             item(key = "home-hero") {
                 HomeHeroSection(
                     spotlight = spotlight,
+                    library = uiState,
                     serverUrl = serverUrl,
                     token = token,
                     onPlay = onPlay,
@@ -428,6 +429,13 @@ fun HomeScreen(
                     onAction = if (alertBanner.openDownloads) onNavigateDownloads else null,
                     modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
                 )
+            }
+        }
+
+        if (permissions.canReadLibrary && (uiState.movies.any { movie -> movie.files.any { !it.missing } } ||
+                uiState.series.any { it.downloaded > 0 })) {
+            item(key = "watch-tonight") {
+                WatchTonight(signedIn, onOpenMovie, onOpenSeries)
             }
         }
 
@@ -550,6 +558,7 @@ fun HomeScreen(
 @Composable
 private fun HomeHeroSection(
     spotlight: HomeSpotlight,
+    library: HomeUiState,
     serverUrl: String,
     token: String,
     onPlay: (PlaybackTarget) -> Unit,
@@ -562,23 +571,31 @@ private fun HomeHeroSection(
     when (spotlight) {
         is HomeSpotlight.Resume -> {
             val item = spotlight.item
+            val movie = if (item.mediaType == "movie") library.movies.find { it.id == item.libraryId } else null
+            val series = if (item.mediaType == "tv") library.series.find { it.id == item.libraryId } else null
+            val metadata = movie?.metadata ?: series?.metadata
+            val files = movie?.files ?: series?.episodes?.find { it.id == item.episodeId }?.files.orEmpty()
+            val quality = app.constellarr.tv.feature.library.bestFile(files)?.quality
             val target = jellyfinPlaybackTarget(item)
             val seriesId = jellyfinSeriesId(item)
             val meta = listOfNotNull(
                 jellyfinCardDetail(item),
                 jellyfinRemainingText(item),
-                item.year?.takeIf { it > 0 }?.toString(),
+                (item.year ?: metadata?.year)?.takeIf { it > 0 }?.toString(),
+                quality?.takeIf(String::isNotBlank),
             ).joinToString(" · ")
             TvHeroBanner(
-                eyebrow = "Continue watching",
+                eyebrow = if (spotlight.next) "Next up" else "Continue watching",
                 title = item.title.ifBlank { "Untitled" },
                 meta = meta.takeIf { it.isNotBlank() },
                 poster = resolveArtwork(serverUrl, token, item.image, 768),
                 kind = if (item.mediaType == "movie") MediaKind.Movie else MediaKind.Tv,
+                rating = metadata?.rating?.takeIf { it > 0.0 },
+                summary = metadata?.plot,
                 progress = jellyfinWatchedPercent(item),
                 primaryAction = {
                     val primaryLabel = when {
-                        target != null -> "Resume"
+                        target != null -> if (spotlight.next) "Play next" else "Resume"
                         seriesId != null -> "Open series"
                         else -> "Browse library"
                     }

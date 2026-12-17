@@ -45,6 +45,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import app.constellarr.tv.core.api.ApiError
 import app.constellarr.tv.core.api.DiscoveryApi
+import app.constellarr.tv.feature.explore.libraryShortcut
 import app.constellarr.tv.core.api.Movie
 import app.constellarr.tv.core.api.MoviesApi
 import app.constellarr.tv.core.api.Permissions
@@ -239,7 +240,7 @@ fun SearchScreen(
         scope.launch {
             try {
                 val view = DiscoveryApi.getTitleByImdb(signedIn.api, mediaType, hit.imdbId)
-                val libraryId = view.card.libraryId?.takeIf { it.isNotBlank() }
+                val libraryId = view.card.libraryShortcut(signedIn)
                 if (libraryId != null) {
                     if (mediaType == "movie") onOpenMovie(libraryId) else onOpenSeries(libraryId)
                 } else {

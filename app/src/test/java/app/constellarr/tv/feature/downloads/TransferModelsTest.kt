@@ -1,7 +1,6 @@
 package app.constellarr.tv.feature.downloads
 
 import app.constellarr.tv.core.api.DownloadJob
-import app.constellarr.tv.core.api.DownloadStorage
 import app.constellarr.tv.core.api.DownloadsApi
 import app.constellarr.tv.core.api.EpisodeRef
 import app.constellarr.tv.core.api.JobLink
@@ -10,7 +9,6 @@ import app.constellarr.tv.core.api.TorrentProcessing
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TransferModelsTest {
@@ -169,9 +167,6 @@ class TransferModelsTest {
         val transfer = fromTorrent(seedingImportFailed, paused = false)
         assertEquals(TransferGroup.Attention, transfer.group)
         assertEquals("Rar corrupt", transfer.error)
-        assertTrue(TransferAction.Reimport in transfer.actions)
-        assertTrue(TransferAction.Remove in transfer.actions)
-        assertTrue(TransferAction.Delete in transfer.actions)
     }
 
     @Test
@@ -219,30 +214,4 @@ class TransferModelsTest {
         )
     }
 
-    @Test
-    fun confirmationsGuardConsequentialWritesAndQueuePause() {
-        val transfer = fromTorrent(
-            TorrentJob(id = "t1", name = "Film", status = "seeding", bytesTotal = 2L * 1024 * 1024 * 1024),
-            paused = false,
-        )
-        assertNull(transferActionConfirmation(transfer, TransferAction.Pause))
-        assertNull(transferActionConfirmation(transfer, TransferAction.Resume))
-
-        val deleteConfirm = transferActionConfirmation(transfer, TransferAction.Delete)
-        assertNotNull(deleteConfirm)
-        assertTrue(deleteConfirm!!.destructive)
-        assertTrue(deleteConfirm.message.contains("2.0 GB"))
-
-        val pauseQueue = queuePauseConfirmation(pausing = true)
-        assertEquals("Pause all", pauseQueue.confirmLabel)
-
-        val storageText = storageLine(
-            DownloadStorage(
-                freeBytes = 50L * 1024 * 1024 * 1024,
-                totalBytes = 100L * 1024 * 1024 * 1024,
-                reserveBytes = 5L * 1024 * 1024 * 1024,
-            ),
-        )
-        assertEquals("50 GB free of 100 GB · keeps 5.0 GB clear", storageText)
-    }
 }

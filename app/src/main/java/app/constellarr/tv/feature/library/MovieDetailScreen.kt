@@ -16,12 +16,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,13 +49,13 @@ import app.constellarr.tv.core.ui.MediaKind
 import app.constellarr.tv.core.ui.StatusModel
 import app.constellarr.tv.core.ui.StatusTone
 import app.constellarr.tv.core.ui.TvCallout
-import app.constellarr.tv.core.ui.TvConfirmDialog
 import app.constellarr.tv.core.ui.TvEmptyState
 import app.constellarr.tv.core.ui.TvErrorState
 import app.constellarr.tv.core.ui.TvGlassPill
 import app.constellarr.tv.core.ui.TvHeroBanner
 import app.constellarr.tv.core.ui.TvLoadingSkeleton
 import app.constellarr.tv.core.ui.TvPrimaryButton
+import app.constellarr.tv.core.ui.LibraryTrailer
 import app.constellarr.tv.core.ui.TvSecondaryButton
 import app.constellarr.tv.core.ui.TvStatusPill
 import app.constellarr.tv.core.ui.formatBytes
@@ -67,13 +63,6 @@ import app.constellarr.tv.core.ui.formatDuration
 import app.constellarr.tv.core.ui.resolveArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-
-private sealed interface MovieActionConfirm {
-    data class Monitor(val nextMonitored: Boolean) : MovieActionConfirm
-    data object Refresh : MovieActionConfirm
-    data object AutoSearch : MovieActionConfirm
-    data class Remove(val deleteFiles: Boolean) : MovieActionConfirm
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -97,11 +86,7 @@ fun MovieDetailScreen(
     var loading by remember(movieId, signedIn.connection) { mutableStateOf(true) }
     var loadError by remember(movieId, signedIn.connection) { mutableStateOf<String?>(null) }
 
-    var pendingConfirm by remember(movieId) { mutableStateOf<MovieActionConfirm?>(null) }
-    var confirmBusy by remember(movieId) { mutableStateOf(false) }
-    var confirmError by remember(movieId) { mutableStateOf<String?>(null) }
-    var autoSearchFeedback by remember(movieId) { mutableStateOf<AutoSearchSummary?>(null) }
-    var actionNotice by remember(movieId) { mutableStateOf<Pair<String, StatusTone>?>(null) }
+    var choosing by remember(movieId, signedIn.connection) { mutableStateOf(false) }
 
     suspend fun loadMovie(silent: Boolean) {
         if (!canReadLibrary) return
@@ -234,7 +219,6 @@ fun MovieDetailScreen(
     }
 
     val title = currentMovie.metadata.title.ifBlank { "Untitled" }
-    val usable = remember(currentMovie.files) { usableFiles(currentMovie.files) }
     val playableFile = remember(currentMovie.files) { bestFile(currentMovie.files) }
     val livePercent = currentMovie.jobId?.let { livePercents[it] } ?: currentMovie.progress
     val status = movieStatus(currentMovie, livePercent)
@@ -247,49 +231,6 @@ fun MovieDetailScreen(
         currentMovie.metadata.certification.takeIf { it.isNotBlank() },
         playableFile?.quality?.takeIf { it.isNotBlank() },
     ).joinToString(" · ")
-
-    fun executeConfirm(action: MovieActionConfirm) {
-        scope.launch {
-            confirmBusy = true
-            confirmError = null
-            try {
-                when (action) {
-                    is MovieActionConfirm.Monitor -> {
-                        val updated = MoviesApi.setMonitored(signedIn.api, currentMovie.id, action.nextMonitored)
-                        movie = updated
-                        actionNotice = (if (action.nextMonitored) "Monitoring enabled." else "Monitoring disabled.") to StatusTone.Success
-                        pendingConfirm = null
-                    }
-
-                    MovieActionConfirm.Refresh -> {
-                        val updated = MoviesApi.refreshMovie(signedIn.api, currentMovie.id)
-                        movie = updated
-                        actionNotice = "Metadata refreshed." to StatusTone.Success
-                        pendingConfirm = null
-                    }
-
-                    MovieActionConfirm.AutoSearch -> {
-                        val result = MoviesApi.autoSearch(signedIn.api, currentMovie.id)
-                        autoSearchFeedback = describeAutoSearchResult(result)
-                        pendingConfirm = null
-                        loadMovie(silent = true)
-                    }
-
-                    is MovieActionConfirm.Remove -> {
-                        MoviesApi.deleteMovie(signedIn.api, currentMovie.id, action.deleteFiles)
-                        pendingConfirm = null
-                        onBack()
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                confirmError = describeApiError(e)
-            } finally {
-                confirmBusy = false
-            }
-        }
-    }
 
     LazyColumn(
         modifier = Modifier
@@ -318,111 +259,25 @@ fun MovieDetailScreen(
                         )
 
                         canWriteLibrary -> TvPrimaryButton(
-                            label = "Auto-search",
+                            label = "Choose release",
                             icon = Icons.Rounded.Search,
-                            onClick = {
-                                confirmError = null
-                                pendingConfirm = MovieActionConfirm.AutoSearch
-                            },
+                            onClick = { choosing = true },
                         )
                     }
                 },
                 secondaryAction = {
-                    TvSecondaryButton(
-                        label = "Back",
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        onClick = onBack,
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm)) {
+                        TvSecondaryButton("Back", onBack, icon = Icons.AutoMirrored.Rounded.ArrowBack)
+                        LibraryTrailer(signedIn.api, "movie", currentMovie.metadata.imdbId)
+                    }
                 },
             )
         }
 
-        if (canWriteLibrary) {
-            item(key = "movie-actions") {
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = ConstellarrSpace.OverscanHorizontal),
-                    horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-                    verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-                ) {
-                    TvSecondaryButton(
-                        label = if (currentMovie.monitored) "Monitored" else "Unmonitored",
-                        icon = if (currentMovie.monitored) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                        onClick = {
-                            confirmError = null
-                            pendingConfirm = MovieActionConfirm.Monitor(!currentMovie.monitored)
-                        },
-                    )
-                    TvSecondaryButton(
-                        label = if (playableFile != null) "Auto-search upgrade" else "Auto-search",
-                        icon = Icons.Rounded.Search,
-                        onClick = {
-                            confirmError = null
-                            pendingConfirm = MovieActionConfirm.AutoSearch
-                        },
-                    )
-                    TvSecondaryButton(
-                        label = "Refresh metadata",
-                        icon = Icons.Rounded.Refresh,
-                        onClick = {
-                            confirmError = null
-                            pendingConfirm = MovieActionConfirm.Refresh
-                        },
-                    )
-                    TvSecondaryButton(
-                        label = "Remove",
-                        icon = Icons.Rounded.Delete,
-                        destructive = true,
-                        onClick = {
-                            confirmError = null
-                            pendingConfirm = MovieActionConfirm.Remove(deleteFiles = false)
-                        },
-                    )
-                    if (usable.isNotEmpty()) {
-                        TvSecondaryButton(
-                            label = "Remove & delete files",
-                            icon = Icons.Rounded.Delete,
-                            destructive = true,
-                            onClick = {
-                                confirmError = null
-                                pendingConfirm = MovieActionConfirm.Remove(deleteFiles = true)
-                            },
-                        )
-                    }
-                }
-            }
-        }
-
-        autoSearchFeedback?.let { feedback ->
-            item(key = "movie-autosearch-feedback") {
-                Column(
-                    modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
-                    verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-                ) {
-                    TvCallout(
-                        title = feedback.title,
-                        message = feedback.message,
-                        tone = feedback.tone,
-                    )
-                    if (!feedback.warning.isNullOrBlank()) {
-                        TvCallout(
-                            title = "Indexer warning",
-                            message = feedback.warning,
-                            tone = StatusTone.Signal,
-                        )
-                    }
-                }
-            }
-        }
-
-        actionNotice?.let { (message, tone) ->
-            item(key = "movie-action-notice") {
-                TvCallout(
-                    title = message,
-                    tone = tone,
-                    modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
-                )
+        if (canWriteLibrary && playableFile != null) {
+            item {
+                TvSecondaryButton("Choose release", { choosing = true },
+                    modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal))
             }
         }
 
@@ -454,46 +309,8 @@ fun MovieDetailScreen(
         }
     }
 
-    pendingConfirm?.let { action ->
-        val dialogSpec = when (action) {
-            is MovieActionConfirm.Monitor -> Triple(
-                if (action.nextMonitored) "Monitor $title?" else "Stop monitoring $title?",
-                movieMonitorConfirmMessage(currentMovie, action.nextMonitored),
-                if (action.nextMonitored) "Monitor" else "Unmonitor",
-            )
-
-            MovieActionConfirm.Refresh -> Triple(
-                "Refresh metadata for $title?",
-                "Constellarr will reload title details, artwork, and ratings from your metadata provider.",
-                "Refresh",
-            )
-
-            MovieActionConfirm.AutoSearch -> Triple(
-                "Search automatically for $title?",
-                autoSearchWarning(title, AutoSearchKind.Movie, usable.isNotEmpty()),
-                "Search & download",
-            )
-
-            is MovieActionConfirm.Remove -> Triple(
-                "Remove $title?",
-                removalMessage(title, usable, action.deleteFiles),
-                if (action.deleteFiles) "Remove & delete" else "Remove",
-            )
-        }
-        val destructive = action is MovieActionConfirm.Remove
-        TvConfirmDialog(
-            title = dialogSpec.first,
-            message = dialogSpec.second,
-            confirmLabel = dialogSpec.third,
-            destructive = destructive,
-            busy = confirmBusy,
-            error = confirmError,
-            onConfirm = { executeConfirm(action) },
-            onDismiss = {
-                pendingConfirm = null
-                confirmError = null
-            },
-        )
+    if (choosing && canWriteLibrary) {
+        ReleasePicker(signedIn.api, movieId, title, null) { choosing = false }
     }
 }
 

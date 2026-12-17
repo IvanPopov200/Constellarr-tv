@@ -1,6 +1,5 @@
 package app.constellarr.tv.feature.downloads
 
-import app.constellarr.tv.core.api.ApiClient
 import app.constellarr.tv.core.api.DownloadJob
 import app.constellarr.tv.core.api.DownloadStorage
 import app.constellarr.tv.core.api.DownloadsApi
@@ -31,17 +30,6 @@ enum class TransferGroup {
     Finished,
 }
 
-enum class TransferAction {
-    Pause,
-    Resume,
-    Retry,
-    Reimport,
-    Cancel,
-    Dismiss,
-    Remove,
-    Delete,
-}
-
 data class Transfer(
     val id: String,
     val protocol: TransferProtocol,
@@ -58,7 +46,6 @@ data class Transfer(
     val error: String?,
     val addedAt: String,
     val finishedAt: String,
-    val actions: List<TransferAction>,
 ) {
     val key: String get() = "${protocol.name}:$id"
 }
@@ -69,13 +56,6 @@ data class TransferQueue(
     val finished: List<Transfer>,
 )
 
-data class TransferConfirmation(
-    val title: String,
-    val message: String,
-    val confirmLabel: String,
-    val destructive: Boolean = false,
-)
-
 private val HELD_STATUS = StatusModel(label = "Held", tone = StatusTone.Neutral)
 private val FINISHED_STATUS = StatusModel(label = "Finished", tone = StatusTone.Neutral)
 private val SEEDING_STATUS = StatusModel(label = "Seeding", tone = StatusTone.Neutral)
@@ -83,9 +63,6 @@ private val CANCELLED_STATUS = StatusModel(label = "Cancelled", tone = StatusTon
 private val REPLACED_FAILED_STATUS = StatusModel(label = "Failed", tone = StatusTone.Faint)
 
 private const val IMPORT_FAILED_MESSAGE = "The library could not import this download."
-private const val KEPT_NOTICE =
-    "What has downloaded so far is kept for at least a day; a Retry within that time picks up where it stopped, and one after it starts over."
-
 private val RETRY_SUFFIX_REGEX = Regex("; retry the download$", RegexOption.IGNORE_CASE)
 
 private fun stage(label: String, live: Boolean = false): StatusModel =
@@ -118,37 +95,6 @@ fun linkLabel(link: JobLink): String {
         "${episodes.size} episodes"
     }
     return "${link.title} · $suffix"
-}
-
-fun jobActions(job: DownloadJob): List<TransferAction> {
-    val live = job.status != "completed" && job.status != "failed" && job.status != "cancelled"
-    val failed = job.status == "failed" && !job.replaced
-    return buildList {
-        if (job.status == "paused") add(TransferAction.Resume)
-        if (live && job.status != "paused") add(TransferAction.Pause)
-        if (failed || job.status == "cancelled") add(TransferAction.Retry)
-        if (live) add(TransferAction.Cancel)
-        if (failed) add(TransferAction.Dismiss)
-    }
-}
-
-fun torrentActions(job: TorrentJob): List<TransferAction> {
-    val extracting = job.processing?.state == "pending" || job.processing?.state == "running"
-    val done = (job.status == "completed" || job.status == "failed" || job.status == "cancelled") && !extracting
-    val importFailed = job.processing?.state == "failed"
-    val reimport = importFailed && job.status == "seeding"
-    val stopped = job.status == "failed" || job.status == "cancelled" || (importFailed && !reimport)
-    return buildList {
-        if (job.status == "paused") add(TransferAction.Resume)
-        if (!done && job.status != "paused") add(TransferAction.Pause)
-        if (stopped) add(TransferAction.Retry)
-        if (reimport) add(TransferAction.Reimport)
-        if (!done && job.status != "seeding") add(TransferAction.Cancel)
-        if (done || job.status == "seeding") {
-            add(TransferAction.Remove)
-            add(TransferAction.Delete)
-        }
-    }
 }
 
 private data class FinishedStage(
@@ -200,7 +146,6 @@ fun fromJob(job: DownloadJob, paused: Boolean): Transfer {
         error = error,
         addedAt = job.createdAt,
         finishedAt = job.finishedAt ?: job.updatedAt,
-        actions = jobActions(job),
     )
 
     if (paused && (job.status == "queued" || job.status == "downloading")) {
@@ -279,7 +224,6 @@ fun fromTorrent(job: TorrentJob, paused: Boolean): Transfer {
         error = error,
         addedAt = job.addedAt,
         finishedAt = job.completedAt ?: job.updatedAt,
-        actions = torrentActions(job),
     )
 
     if (processing == "pending" || processing == "running") {
@@ -376,99 +320,4 @@ fun liveFigures(transfer: Transfer): String {
 fun storageLine(storage: DownloadStorage): String {
     val reserve = if (storage.reserveBytes > 0L) " · keeps ${formatBytes(storage.reserveBytes)} clear" else ""
     return "${formatBytes(storage.freeBytes)} free of ${formatBytes(storage.totalBytes)}$reserve"
-}
-
-fun transferActionLabel(action: TransferAction): String = when (action) {
-    TransferAction.Pause -> "Pause"
-    TransferAction.Resume -> "Resume"
-    TransferAction.Retry -> "Retry"
-    TransferAction.Reimport -> "Retry import"
-    TransferAction.Cancel -> "Cancel download"
-    TransferAction.Dismiss -> "Dismiss failure"
-    TransferAction.Remove -> "Remove from list"
-    TransferAction.Delete -> "Remove and delete files"
-}
-
-fun transferActionConfirmation(transfer: Transfer, action: TransferAction): TransferConfirmation? {
-    val title = transfer.title
-    val usenet = transfer.protocol == TransferProtocol.Usenet
-    val seeding = if (transfer.status.label == "Seeding") " and stops seeding" else ""
-    return when (action) {
-        TransferAction.Pause, TransferAction.Resume -> null
-        TransferAction.Retry -> TransferConfirmation(
-            title = "Download again?",
-            message = if (usenet) {
-                "$title goes back into the queue. It picks up where it stopped while its partial download is still kept, and starts over otherwise."
-            } else {
-                "$title goes back into the queue and picks up where it stopped."
-            },
-            confirmLabel = "Retry",
-            destructive = false,
-        )
-        TransferAction.Reimport -> TransferConfirmation(
-            title = "Retry the import?",
-            message = "$title keeps seeding while its downloaded files are prepared for the library again. Nothing downloads again.",
-            confirmLabel = "Retry import",
-            destructive = false,
-        )
-        TransferAction.Cancel -> TransferConfirmation(
-            title = "Cancel this download?",
-            message = if (usenet) {
-                "$title stops. $KEPT_NOTICE"
-            } else {
-                "$title stops and stays in the list. Downloaded pieces are kept, so Retry picks up where it stopped."
-            },
-            confirmLabel = "Cancel download",
-            destructive = true,
-        )
-        TransferAction.Dismiss -> TransferConfirmation(
-            title = "Dismiss this failure?",
-            message = "$title moves to Finished. $KEPT_NOTICE",
-            confirmLabel = "Dismiss",
-            destructive = false,
-        )
-        TransferAction.Remove -> TransferConfirmation(
-            title = "Remove this torrent?",
-            message = "$title leaves the list$seeding. Its downloaded files stay on disk.",
-            confirmLabel = "Remove",
-            destructive = true,
-        )
-        TransferAction.Delete -> {
-            val size = if (transfer.bytesTotal > 0L) " (${formatBytes(transfer.bytesTotal)})" else ""
-            TransferConfirmation(
-                title = "Remove and delete files?",
-                message = "$title leaves the list$seeding, and its downloaded files$size are deleted from disk. Copies already imported into the library stay.",
-                confirmLabel = "Delete files",
-                destructive = true,
-            )
-        }
-    }
-}
-
-fun queuePauseConfirmation(pausing: Boolean): TransferConfirmation = if (pausing) {
-    TransferConfirmation(
-        title = "Pause all transfers?",
-        message = "Active and queued Usenet downloads and torrents will pause until you resume the queue.",
-        confirmLabel = "Pause all",
-        destructive = false,
-    )
-} else {
-    TransferConfirmation(
-        title = "Resume all transfers?",
-        message = "Queued and held Usenet downloads and torrents start downloading, unless the schedule or low disk space still holds them. Transfers you paused one by one stay paused.",
-        confirmLabel = "Resume all",
-        destructive = false,
-    )
-}
-
-suspend fun executeTransferAction(client: ApiClient, transfer: Transfer, action: TransferAction) {
-    val usenet = transfer.protocol == TransferProtocol.Usenet
-    when (action) {
-        TransferAction.Pause -> if (usenet) DownloadsApi.pauseDownload(client, transfer.id) else DownloadsApi.pauseTorrent(client, transfer.id)
-        TransferAction.Resume -> if (usenet) DownloadsApi.resumeDownload(client, transfer.id) else DownloadsApi.resumeTorrent(client, transfer.id)
-        TransferAction.Retry, TransferAction.Reimport -> if (usenet) DownloadsApi.retryDownload(client, transfer.id) else DownloadsApi.resumeTorrent(client, transfer.id)
-        TransferAction.Cancel, TransferAction.Dismiss -> if (usenet) DownloadsApi.cancelDownload(client, transfer.id) else DownloadsApi.cancelTorrent(client, transfer.id)
-        TransferAction.Remove -> DownloadsApi.removeTorrent(client, transfer.id, deleteFiles = false)
-        TransferAction.Delete -> DownloadsApi.removeTorrent(client, transfer.id, deleteFiles = true)
-    }
 }

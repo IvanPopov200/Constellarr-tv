@@ -24,7 +24,7 @@ class OnboardingStateTest {
 
         val withJellyfin = availableConnectMethods(jellyfinEnabled = true)
         assertEquals(
-            listOf(ConnectMethod.Code, ConnectMethod.Local, ConnectMethod.Jellyfin, ConnectMethod.Token),
+            listOf(ConnectMethod.Code, ConnectMethod.Jellyfin, ConnectMethod.Token),
             withJellyfin,
         )
     }
@@ -46,7 +46,7 @@ class OnboardingStateTest {
         assertTrue(isConnectFormReady(ConnectMethod.Local, "alice", "secret", "", ""))
 
         assertFalse(isConnectFormReady(ConnectMethod.Jellyfin, "", "secret", "", ""))
-        assertTrue(isConnectFormReady(ConnectMethod.Jellyfin, "jfuser", "secret", "", ""))
+        assertTrue(isConnectFormReady(ConnectMethod.Jellyfin, "jfuser", "", "", ""))
 
         assertFalse(isConnectFormReady(ConnectMethod.Token, "", "", "", "   "))
         assertTrue(isConnectFormReady(ConnectMethod.Token, "", "", "", "ctlr_abc"))

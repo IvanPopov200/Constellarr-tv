@@ -1,3 +1,4 @@
+import { WatchTonight } from "./WatchTonight";
 import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
 import {
   ApiError,
@@ -517,6 +518,24 @@ export function HomeScreen(props: {
   );
   const hasAnySection = canReadLibrary || canReadDownloads;
 
+  const showAlerts = FLAVOR.features.downloads && session.can(Permissions.MONITORING_READ);
+  const [alerts, setAlerts] = useState<string[]>([]);
+  useEffect(() => {
+    if (!showAlerts) return;
+    const controller = new AbortController();
+    const refresh = () => {
+      void HomeApi.getFiringAlerts(signedIn.api, controller.signal).then(result => {
+        if (!controller.signal.aborted) setAlerts(result.map(alert => alert.message || alert.name));
+      }, () => { if (!controller.signal.aborted) setAlerts([]); });
+    };
+    refresh();
+    const unsubscribe = session.subscribeEvents(event => {
+      if (event.type === "resync" || (event.type === "topicChanged" && event.topic === "alerts")) refresh();
+    });
+    const timer = window.setInterval(() => { if (!session.sseConnected) refresh(); }, 30000);
+    return () => { controller.abort(); unsubscribe(); window.clearInterval(timer); };
+  }, [session, showAlerts, signedIn.api]);
+
   const [data, setData] = useState<HomeDataState>(() => initialHomeDataState());
   const [sseConnected, setSseConnected] = useState<boolean>(() => session.sseConnected);
 
@@ -921,20 +940,21 @@ export function HomeScreen(props: {
     if (cwFirst) {
       const target = jellyfinPlaybackTarget(cwFirst);
       const seriesId = jellyfinSeriesId(cwFirst);
+      const movie = cwFirst.mediaType === "movie" ? data.movies.find(m => m.id === cwFirst.libraryId) : null;
+      const series = seriesId ? data.series.find(s => s.id === seriesId) : null;
+      const metadata = movie?.metadata ?? series?.metadata;
+      const files = movie?.files ?? series?.episodes.find(ep => ep.id === cwFirst.episodeId)?.files ?? [];
       const subtitle = [
         jellyfinCardDetail(cwFirst),
         jellyfinRemainingText(cwFirst),
+        metadata?.rating ? "★ " + metadata.rating.toFixed(1) : null,
+        bestFile(files)?.quality || null,
         cwFirst.year && cwFirst.year > 0 ? String(cwFirst.year) : null,
       ]
         .filter((v): v is string => Boolean(v))
         .join(" · ");
 
-      const matchedPlot =
-        cwFirst.libraryId && cwFirst.mediaType === "movie"
-          ? data.movies.find((m) => m.id === cwFirst.libraryId)?.metadata.plot ?? null
-          : cwFirst.libraryId
-            ? data.series.find((s) => s.id === cwFirst.libraryId)?.metadata.plot ?? null
-            : null;
+      const matchedPlot = metadata?.plot;
 
       return (
         <TvHeroBanner
@@ -974,15 +994,16 @@ export function HomeScreen(props: {
     if (nextFirst) {
       const target = jellyfinPlaybackTarget(nextFirst);
       const seriesId = jellyfinSeriesId(nextFirst);
+      const series = data.series.find(s => s.id === seriesId);
       const subtitle = [
         jellyfinCardDetail(nextFirst),
+        series?.metadata.rating ? "★ " + series.metadata.rating.toFixed(1) : null,
+        bestFile(series?.episodes.find(ep => ep.id === nextFirst.episodeId)?.files ?? [])?.quality || null,
         nextFirst.year && nextFirst.year > 0 ? String(nextFirst.year) : null,
       ]
         .filter((v): v is string => Boolean(v))
         .join(" · ");
-      const matchedPlot = seriesId
-        ? data.series.find((s) => s.id === seriesId)?.metadata.plot ?? null
-        : null;
+      const matchedPlot = series?.metadata.plot;
 
       return (
         <TvHeroBanner
@@ -1021,6 +1042,7 @@ export function HomeScreen(props: {
           ? formatDuration(featuredPlayableMovie.metadata.runtime * 60)
           : null,
         featuredPlayableMovie.metadata.certification.trim() || null,
+        featuredPlayableMovie.metadata.rating ? "★ " + featuredPlayableMovie.metadata.rating.toFixed(1) : null,
         file?.quality.trim() || null,
       ]
         .filter((v): v is string => Boolean(v))
@@ -1100,6 +1122,13 @@ export function HomeScreen(props: {
   return (
     <div style={{ paddingBottom: 40 }}>
       {heroElement}
+
+      {showAlerts && alerts.slice(0, 3).map((alert, index) => (
+        <p key={index} role="alert" className="tv-page-subtitle">{alert} · Check System health in the main app.</p>
+      ))}
+      {canReadLibrary && (featuredPlayableMovie || data.series.some(show => show.downloaded > 0)) && (
+        <WatchTonight signedIn={signedIn} onOpenMovie={onOpenMovie} onOpenSeries={onOpenSeries} />
+      )}
 
       {continueWatching.length > 0 ? (
         <TvMediaRail title="Continue watching">

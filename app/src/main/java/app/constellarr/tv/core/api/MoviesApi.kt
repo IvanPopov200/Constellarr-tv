@@ -115,26 +115,6 @@ data class SearchResults<T>(
 )
 
 @Serializable
-data class AutoSearchResult(
-    val grabbed: Int = 0,
-    val jobs: List<DownloadJob> = emptyList(),
-    val considered: Int = 0,
-    val reason: String? = null,
-    val failures: List<IndexerFailure> = emptyList(),
-)
-
-@Serializable
-data class DeleteResult(
-    val ok: Boolean = false,
-)
-
-@Serializable
-private data class BulkMonitorBody(
-    val ids: List<String>,
-    val monitored: Boolean,
-)
-
-@Serializable
 private data class GrabMovieBody(
     val releaseId: String,
     val override: Boolean,
@@ -153,20 +133,6 @@ object MoviesApi {
     suspend fun getMovie(client: ApiClient, id: String): Movie =
         client.get(moviePath(id))
 
-    suspend fun setMonitored(client: ApiClient, id: String, monitored: Boolean): Movie {
-        val updated = client.post<BulkMonitorBody, List<Movie>>(
-            path = "/movies/bulk",
-            body = BulkMonitorBody(ids = listOf(id), monitored = monitored),
-        )
-        return updated.first()
-    }
-
-    suspend fun refreshMovie(client: ApiClient, id: String): Movie =
-        client.post(moviePath(id, "/refresh"))
-
-    suspend fun deleteMovie(client: ApiClient, id: String, deleteFiles: Boolean): DeleteResult =
-        client.delete(moviePath(id), query = mapOf("deleteFiles" to deleteFiles))
-
     suspend fun searchReleases(client: ApiClient, id: String): SearchResults<Release> {
         var failures: List<IndexerFailure> = emptyList()
         val releases = client.post<List<Release>?>(
@@ -174,15 +140,6 @@ object MoviesApi {
             onHeaders = { headers -> failures = parseIndexerFailures(headerValue(headers, "X-Indexer-Failures")) },
         ).orEmpty()
         return SearchResults(releases = releases, failures = failures)
-    }
-
-    suspend fun autoSearch(client: ApiClient, id: String): AutoSearchResult {
-        var failures: List<IndexerFailure> = emptyList()
-        val result = client.post<AutoSearchResult>(
-            path = moviePath(id, "/search/auto"),
-            onHeaders = { headers -> failures = parseIndexerFailures(headerValue(headers, "X-Indexer-Failures")) },
-        )
-        return result.copy(failures = failures)
     }
 
     suspend fun grabRelease(client: ApiClient, id: String, release: Release) {

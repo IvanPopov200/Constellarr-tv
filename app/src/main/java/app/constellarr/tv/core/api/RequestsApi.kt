@@ -11,6 +11,7 @@ import kotlinx.serialization.json.put
 
 @Serializable
 data class ApprovalState(
+    val manual: Boolean = false,
     val profileId: String? = null,
     val rootId: String? = null,
     val monitored: Boolean = true,
@@ -31,6 +32,8 @@ data class DeliveryState(
 
 @Serializable
 data class MediaRequest(
+    val seasons: List<Int> = emptyList(),
+    val deferredSeasons: List<Int> = emptyList(),
     val id: String = "",
     val userId: String = "",
     val userName: String = "",
@@ -87,14 +90,6 @@ data class RequestDetailResponse(
     val events: List<RequestEvent> = emptyList(),
     val canApprove: Boolean = false,
     val permissions: DiscoveryPermissions = DiscoveryPermissions(),
-)
-
-data class ApproveInput(
-    val profileId: String? = null,
-    val rootId: String? = null,
-    val monitored: Boolean? = null,
-    val monitorMode: String? = null,
-    val note: String? = null,
 )
 
 data class RequestFilter(
@@ -154,26 +149,24 @@ object RequestsApi {
     // Guard against stale approval choices when another approver or retry modified them.
     suspend fun approveRequest(
         client: ApiClient,
-        id: String,
-        input: ApproveInput = ApproveInput(),
-        described: ApprovalState? = null,
+        described: MediaRequest,
+        manual: Boolean,
     ): MediaRequest {
-        val saved = getRequest(client, id).request.delivery.approval
-        if (saved != described) {
+        val current = getRequest(client, described.id).request
+        if (current.status != described.status || current.seasons != described.seasons ||
+            current.delivery.approval != described.delivery.approval
+        ) {
             throw ApiError(
                 kind = ApiErrorKind.Invalid,
-                message = "The saved choices changed. Check them, then approve again.",
+                message = "The request changed. Reopen it and check the seasons before approving.",
                 status = 409,
             )
         }
         val payload: JsonObject = buildJsonObject {
-            input.profileId?.let { put("profileId", it) }
-            input.rootId?.let { put("rootId", it) }
-            input.monitored?.let { put("monitored", it) }
-            input.monitorMode?.let { put("monitorMode", it) }
-            input.note?.let { put("note", it) }
+            // The server preserves an existing manual choice. Resending it requires library.write.
+            if (manual && described.delivery.approval?.manual != true) put("search", "manual")
         }
-        return client.post(path = requestPath(id, "approve"), body = payload)
+        return client.post(path = requestPath(described.id, "approve"), body = payload)
     }
 
     suspend fun rejectRequest(client: ApiClient, id: String, reason: String): MediaRequest =

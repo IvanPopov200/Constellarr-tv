@@ -65,6 +65,7 @@ export interface PlaybackEngine {
   seekBy(deltaSeconds: number): void;
   selectAudioTrack(id: string): void;
   selectSubtitleTrack(id: string | null): void;
+  readonly supportsSubtitleDelay: boolean;
   getActiveSubtitleText(positionSeconds: number): string | null;
   renderSubtitleCanvas(canvas: HTMLCanvasElement, positionSeconds: number): void;
   destroy(): void;

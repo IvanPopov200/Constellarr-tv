@@ -50,15 +50,72 @@ class ApiClientTest {
 
     @Test
     fun `sends empty JSON object for POST without body`() = runTest {
-        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"id":"j1","status":"paused"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
         val client = ApiClient(serverUrl = baseUrl(), token = "ctlr_secret")
-        DownloadsApi.pauseDownload(client, "j1")
+        MoviesApi.searchReleases(client, "m1")
 
         val recorded = server.takeRequest()
         assertEquals("POST", recorded.method)
-        assertEquals("/api/v1/downloads/j1/pause", recorded.path)
+        assertEquals("/api/v1/movies/m1/search", recorded.path)
         assertEquals("{}", recorded.body.readUtf8())
         assertTrue(recorded.getHeader("Content-Type").orEmpty().startsWith("application/json"))
+    }
+
+    @Test
+    fun `season requests and manual adds never supply library settings`() = runTest {
+        val client = ApiClient(serverUrl = baseUrl())
+        val show = ExploreCard(mediaType = "tv", tmdbId = 7)
+        for (manual in listOf(false, true)) {
+            server.enqueue(MockResponse().setBody("{}"))
+            DiscoveryApi.acquire(client, show, manual, listOf(3, 1))
+            val request = server.takeRequest()
+            assertEquals("/api/v1/explore", request.path)
+            val expected = if (manual) """{"mediaType":"tv","tmdbId":7,"action":"add","search":"manual"}"""
+                else """{"mediaType":"tv","tmdbId":7,"action":"request","seasons":[1,3]}"""
+            assertEquals(ApiJson.parseToJsonElement(expected), ApiJson.parseToJsonElement(request.body.readUtf8()))
+        }
+    }
+
+    @Test
+    fun `approval stops if a request expanded while the confirmation was open`() = runTest {
+        server.enqueue(MockResponse().setBody("""{"request":{"id":"r","seasons":[1,2]}}"""))
+        val client = ApiClient(serverUrl = baseUrl())
+        try {
+            RequestsApi.approveRequest(client, MediaRequest(id = "r", seasons = listOf(1)), manual = true)
+            fail("Should ask for confirmation again")
+        } catch (error: ApiError) {
+            assertEquals(409, error.status)
+        }
+        assertEquals(1, server.requestCount)
+        assertEquals("GET", server.takeRequest().method)
+    }
+
+    @Test
+    fun `resuming manual approval does not require permission to change library settings`() = runTest {
+        val request = MediaRequest(id = "r", status = "approving", delivery = DeliveryState(approval = ApprovalState(manual = true)))
+        server.enqueue(MockResponse().setBody("""{"request":{"id":"r","status":"approving","delivery":{"approval":{"manual":true}}}}"""))
+        server.enqueue(MockResponse().setBody("""{"id":"r","status":"approved"}"""))
+        RequestsApi.approveRequest(ApiClient(serverUrl = baseUrl()), request, manual = true)
+        assertEquals("/api/v1/requests/r", server.takeRequest().path)
+        assertEquals("{}", server.takeRequest().body.readUtf8())
+    }
+
+    @Test
+    fun `manual approval and episode grab preserve selection without changing monitoring`() = runTest {
+        val client = ApiClient(serverUrl = baseUrl())
+        server.enqueue(MockResponse().setBody("""{"request":{"id":"r","seasons":[2]}}"""))
+        server.enqueue(MockResponse().setBody("""{"id":"r","libraryId":"s"}"""))
+        server.enqueue(MockResponse().setBody("{}"))
+        val approved = RequestsApi.approveRequest(client, MediaRequest(id = "r", seasons = listOf(2)), manual = true)
+        TvApi.grabRelease(client, approved.libraryId, TvTarget(2, 4), Release(id = "chosen", overridable = true))
+        assertEquals("/api/v1/requests/r", server.takeRequest().path)
+        assertEquals("""{"search":"manual"}""", server.takeRequest().body.readUtf8())
+        val grab = server.takeRequest()
+        assertEquals("/api/v1/tv/s/grab", grab.path)
+        assertEquals(
+            ApiJson.parseToJsonElement("""{"season":2,"episode":4,"releaseId":"chosen","override":true}"""),
+            ApiJson.parseToJsonElement(grab.body.readUtf8()),
+        )
     }
 
     @Test

@@ -50,24 +50,6 @@ data class TvTarget(
 )
 
 @Serializable
-private data class BulkSeriesMonitorBody(
-    val ids: List<String>,
-    val monitored: Boolean,
-)
-
-@Serializable
-private data class MonitorSeasonBody(
-    val season: Int,
-    val monitored: Boolean,
-)
-
-@Serializable
-private data class MonitorEpisodesBody(
-    val episodeIds: List<String>,
-    val monitored: Boolean,
-)
-
-@Serializable
 private data class GrabTvBody(
     val season: Int,
     val episode: Int,
@@ -85,32 +67,6 @@ object TvApi {
     suspend fun getSeries(client: ApiClient, id: String): Series =
         client.get(tvPath(id))
 
-    suspend fun setMonitored(client: ApiClient, id: String, monitored: Boolean): Series {
-        val updated = client.post<BulkSeriesMonitorBody, List<Series>>(
-            path = "/tv/bulk",
-            body = BulkSeriesMonitorBody(ids = listOf(id), monitored = monitored),
-        )
-        return updated.first()
-    }
-
-    suspend fun monitorSeason(client: ApiClient, seriesId: String, season: Int, monitored: Boolean): Series =
-        client.post(
-            path = tvPath(seriesId, "/monitor"),
-            body = MonitorSeasonBody(season = season, monitored = monitored),
-        )
-
-    suspend fun monitorEpisodes(client: ApiClient, seriesId: String, episodeIds: List<String>, monitored: Boolean): Series =
-        client.post(
-            path = tvPath(seriesId, "/monitor"),
-            body = MonitorEpisodesBody(episodeIds = episodeIds, monitored = monitored),
-        )
-
-    suspend fun refreshSeries(client: ApiClient, id: String): Series =
-        client.post(tvPath(id, "/refresh"))
-
-    suspend fun deleteSeries(client: ApiClient, id: String, deleteFiles: Boolean): DeleteResult =
-        client.delete(tvPath(id), query = mapOf("deleteFiles" to deleteFiles))
-
     suspend fun searchReleases(client: ApiClient, id: String, target: TvTarget): SearchResults<Release> {
         var failures: List<IndexerFailure> = emptyList()
         val releases = client.post<TvTarget, List<Release>?>(
@@ -119,16 +75,6 @@ object TvApi {
             onHeaders = { headers -> failures = parseIndexerFailures(headerValue(headers, "X-Indexer-Failures")) },
         ).orEmpty()
         return SearchResults(releases = releases, failures = failures)
-    }
-
-    suspend fun autoSearch(client: ApiClient, id: String, target: TvTarget): AutoSearchResult {
-        var failures: List<IndexerFailure> = emptyList()
-        val result = client.post<TvTarget, AutoSearchResult>(
-            path = tvPath(id, "/search/auto"),
-            body = target,
-            onHeaders = { headers -> failures = parseIndexerFailures(headerValue(headers, "X-Indexer-Failures")) },
-        )
-        return result.copy(failures = failures)
     }
 
     suspend fun grabRelease(client: ApiClient, id: String, target: TvTarget, release: Release) {

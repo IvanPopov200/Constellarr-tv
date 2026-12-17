@@ -1,18 +1,13 @@
 package app.constellarr.tv.feature.library
 
 import app.constellarr.tv.core.api.ApiError
-import app.constellarr.tv.core.api.AutoSearchResult
 import app.constellarr.tv.core.api.Episode
-import app.constellarr.tv.core.api.IndexerFailure
 import app.constellarr.tv.core.api.MediaFile
 import app.constellarr.tv.core.api.Movie
 import app.constellarr.tv.core.api.Series
 import app.constellarr.tv.core.api.TransferProgress
 import app.constellarr.tv.core.ui.MediaKind
 import app.constellarr.tv.core.ui.StatusModel
-import app.constellarr.tv.core.ui.StatusTone
-import app.constellarr.tv.core.ui.formatBytes
-import app.constellarr.tv.core.ui.formatRelativeOrDate
 import app.constellarr.tv.core.ui.parseIsoInstant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -54,13 +49,6 @@ enum class LibrarySort(val label: String) {
     fun next(): LibrarySort = entries[(ordinal + 1) % entries.size]
 }
 
-enum class AutoSearchKind {
-    Movie,
-    Episode,
-    Season,
-    Series,
-}
-
 data class LibraryCardItem(
     val id: String,
     val title: String,
@@ -78,13 +66,6 @@ data class LibraryCardItem(
 data class SeasonGroup(
     val season: Int,
     val episodes: List<Episode>,
-)
-
-data class AutoSearchSummary(
-    val tone: StatusTone,
-    val title: String,
-    val message: String,
-    val warning: String?,
 )
 
 private val RUNNING_STATES = mapOf(
@@ -376,124 +357,6 @@ fun pickNextPlayableEpisode(episodes: List<Episode>): Episode? {
 
 fun fileName(path: String): String =
     path.substringAfterLast('/').substringAfterLast('\\').ifBlank { path }
-
-fun removalMessage(
-    title: String,
-    files: List<MediaFile>,
-    deleteFiles: Boolean,
-    companions: String = "their subtitles",
-): String {
-    val kept = "$title leaves the library and is no longer searched for. Running downloads are left alone."
-    if (!deleteFiles) return "$kept Its files stay on disk."
-    val unique = LinkedHashMap<String, MediaFile>()
-    for (file in files) {
-        unique.putIfAbsent("${file.rootId}:${file.path}", file)
-    }
-    val totalSize = formatBytes(unique.values.sumOf { it.size })
-    val fileCountLabel = if (unique.size == 1) "Its file" else "Its ${unique.size} files"
-    return "$kept $fileCountLabel ($totalSize) and $companions move to the .recycle folder inside the library folder."
-}
-
-fun autoSearchWarning(what: String, kind: AutoSearchKind, hasFiles: Boolean): String = when (kind) {
-    AutoSearchKind.Movie -> if (hasFiles) {
-        "Constellarr will search your indexers for $what and immediately start downloading the best upgrade that fits the quality profile, which may replace its existing file."
-    } else {
-        "Constellarr will search your indexers for $what and immediately start downloading the best release that fits the quality profile."
-    }
-
-    AutoSearchKind.Episode -> if (hasFiles) {
-        "Automatic search only considers monitored, aired episodes. Constellarr will search your indexers for $what if it is monitored and has aired, and immediately start downloading the best upgrade that fits the quality profile, which may replace its existing file; a matching season pack or multi-episode release may also replace other episode files."
-    } else {
-        "Automatic search only considers monitored, aired episodes. Constellarr will search your indexers for $what if it is monitored and has aired, and immediately start downloading the best release that fits the quality profile; a matching season pack or multi-episode release may also replace other episode files."
-    }
-
-    AutoSearchKind.Season, AutoSearchKind.Series -> if (hasFiles) {
-        "Constellarr will search your indexers for monitored, aired episodes of $what that need a download or upgrade and immediately start downloading the best matching releases, which may replace existing episode files."
-    } else {
-        "Constellarr will search your indexers for monitored, aired episodes of $what and immediately start downloading the best matching releases."
-    }
-}
-
-fun movieMonitorConfirmMessage(movie: Movie, nextMonitored: Boolean): String {
-    val name = movie.metadata.title.ifBlank { "This movie" }
-    return if (nextMonitored) {
-        if (movie.autoDownload) {
-            "$name will be searched for whenever a matching release or an upgrade appears. Constellarr may then queue a download automatically, without asking again."
-        } else {
-            "$name will be marked as monitored so Constellarr tracks its availability and quality."
-        }
-    } else {
-        "$name will no longer be monitored or automatically searched for upgrades. Existing files stay on disk."
-    }
-}
-
-fun seriesMonitorConfirmMessage(series: Series, nextMonitored: Boolean): String {
-    val name = series.metadata.title.ifBlank { "This series" }
-    return if (nextMonitored) {
-        "$name and its monitored episodes: aired episodes without a file, or below the quality cutoff, will be searched for. Constellarr may then queue a download automatically, without asking again."
-    } else {
-        "$name will no longer be monitored or automatically searched for missing episodes. Existing files stay on disk."
-    }
-}
-
-fun seriesRefreshConfirmMessage(series: Series): String {
-    val name = series.metadata.title.ifBlank { "This series" }
-    if (!series.monitored || !series.autoDownload) {
-        return "Constellarr will refresh metadata and episode listings for $name from your metadata provider."
-    }
-    val listed = if (series.monitorMode == "none" || series.monitorMode == "existing") {
-        ""
-    } else {
-        val scope = if (series.monitorMode == "future") "that air today" else "that have already aired"
-        "Episodes listed since the last refresh $scope will be monitored and searched for. "
-    }
-    return "${listed}A refresh can also change air dates, and monitored episodes that have then aired without a file will be searched for. Constellarr may then queue a download automatically, without asking again."
-}
-
-fun indexerFailureWarning(failures: List<IndexerFailure>): String? {
-    if (failures.isEmpty()) return null
-    val details = failures.joinToString("; ") { failure ->
-        val retryNote = failure.until?.takeIf { it.isNotBlank() }?.let { ", tried again ${formatRelativeOrDate(it)}" }.orEmpty()
-        "${failure.indexer}: ${failure.error}$retryNote"
-    }
-    return "Not every indexer answered, so results may be missing. $details."
-}
-
-fun describeAutoSearchResult(result: AutoSearchResult): AutoSearchSummary {
-    val warning = indexerFailureWarning(result.failures)
-    val reason = result.reason?.trim()?.takeIf { it.isNotEmpty() }
-    if (result.grabbed > 0) {
-        val titles = result.jobs.mapNotNull { it.title.takeIf(String::isNotBlank) }
-        val base = if (result.grabbed == 1) {
-            titles.firstOrNull()?.let { "$it is now queued to download." } ?: "Queued 1 download."
-        } else {
-            val suffix = when {
-                titles.isEmpty() -> ""
-                titles.size <= 3 -> ": ${titles.joinToString(", ")}"
-                else -> ": ${titles.take(3).joinToString(", ")} and ${titles.size - 3} more"
-            }
-            "Queued ${result.grabbed} downloads$suffix."
-        }
-        return AutoSearchSummary(
-            tone = StatusTone.Success,
-            title = if (result.grabbed == 1) "Download started" else "Downloads started",
-            message = if (reason != null) "$base $reason" else base,
-            warning = warning,
-        )
-    }
-    val checked = if (result.considered > 0) {
-        "Considered ${result.considered} ${if (result.considered == 1) "release" else "releases"}."
-    } else {
-        ""
-    }
-    val detail = reason ?: if (result.considered > 0) "None fits the quality profile." else "No releases were found."
-    return AutoSearchSummary(
-        tone = StatusTone.Info,
-        title = "No release grabbed",
-        message = listOf(checked, detail).filter { it.isNotBlank() }.joinToString(" "),
-        warning = warning,
-    )
-}
 
 fun describeApiError(error: Throwable): String = when (error) {
     is ApiError -> error.message.ifBlank { "The server answered ${error.status}." }

@@ -4,7 +4,11 @@ The Android TV, Google TV, LG webOS, and Samsung Tizen client for [Constellarr](
 
 Browse and play your library from the couch with 10-foot D-pad navigation: **Home** (Continue watching, Next up, Recently added, active downloads), **Library** (Movies and TV), **Search**, **Playback**, **Explore & Requests**, and **Downloads**.
 
-Playback uses libVLC behind a `PlaybackEngine` seam and plays the original file from Jellyfin whenever the TV can decode it. Server transcoding is an explicit fallback, never the default.
+TV clients are companions. Configure and maintain Constellarr, including Cloud and personalization, in the main app. Home and Explore show suggestions when already enabled. Requests support individual seasons or a whole series, and approvals use the server's saved defaults. Authorized viewers can choose a release manually, review its quality, size and any rejection reasons, then confirm a download. Downloads and subtitle activity are read-only.
+
+[LG and Samsung setup](docs/WEB_TV.md) covers the dedicated TV endpoint and Store and Full editions. Store editions focus on library playback. Full editions include Explore, requests, manual release selection and activity monitoring.
+
+Android playback uses libVLC behind a `PlaybackEngine` seam and plays the original file from Jellyfin whenever the TV can decode it. Server transcoding is an explicit fallback, never the default.
 
 ## Install & Updates (Obtainium)
 

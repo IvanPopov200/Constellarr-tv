@@ -1,6 +1,7 @@
 // Ported from app/src/main/java/app/constellarr/tv/core/api/HomeApi.kt.
 
 import type { ApiClient } from "./client";
+import type { LibraryPick } from "./discovery";
 import { ApiError } from "./types";
 
 export interface JellyfinHomeItem {
@@ -38,6 +39,14 @@ export interface OperationalAlert {
 const EMPTY_ROWS: JellyfinRows = { continueWatching: [], nextUp: [], error: null };
 
 export const HomeApi = {
+  watchAvailable(client: ApiClient, signal: AbortSignal) {
+    return client.get<{configured: boolean}>("/ai/status", {signal});
+  },
+
+  async watchTonight(client: ApiClient, mood: string, maxMins?: number) {
+    return (await client.post<{picks: LibraryPick[] | null}>("/home/watch-tonight", { mood, maxMins })).picks ?? [];
+  },
+
   // Older servers without /home/jellyfin return 404; treat that the same as no linked Jellyfin rows.
   async getJellyfinRows(client: ApiClient, signal?: AbortSignal): Promise<JellyfinRows> {
     try {

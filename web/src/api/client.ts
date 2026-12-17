@@ -219,6 +219,7 @@ export class ApiClient {
     const init: RequestInit = {
       method,
       headers,
+      credentials: "omit",
       redirect: "manual",
     };
 

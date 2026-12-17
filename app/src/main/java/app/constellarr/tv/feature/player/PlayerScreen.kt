@@ -456,6 +456,7 @@ private fun ActivePlaybackView(
 
     var controlsVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableIntStateOf(0) }
+    var delayMs by remember { mutableIntStateOf(0) }
     var openDrawer by remember { mutableStateOf<DrawerPanel?>(null) }
     var seekBarFocused by remember { mutableStateOf(false) }
     var upNextFocused by remember { mutableStateOf(false) }
@@ -798,6 +799,11 @@ private fun ActivePlaybackView(
                     engineHandle?.selectAudioTrack(trackId)
                     openDrawer = null
                     wakeOverlay()
+                },
+                delayMs = delayMs,
+                onDelay = { value ->
+                    val next = value.coerceIn(-10_000, 10_000)
+                    if (engineHandle?.setSubtitleDelay(next) == true) delayMs = next
                 },
                 onSelectSubtitle = { trackId ->
                     engineHandle?.selectSubtitleTrack(trackId)
@@ -1164,6 +1170,8 @@ private fun PlayerSideDrawer(
     tracks: PlayerTracks,
     qualityBitrate: Long?,
     onSelectAudio: (String) -> Unit,
+    delayMs: Int,
+    onDelay: (Int) -> Unit,
     onSelectSubtitle: (String?) -> Unit,
     onSelectQuality: (Long?) -> Unit,
     onDismiss: () -> Unit,
@@ -1194,6 +1202,11 @@ private fun PlayerSideDrawer(
                         onSelect = { onSelectSubtitle(null) },
                     ),
                 )
+                if (anySelected) {
+                    add(DrawerOption("earlier", "Earlier (−250 ms)", false) { onDelay(delayMs - 250) })
+                    add(DrawerOption("later", "Later (+250 ms)", false) { onDelay(delayMs + 250) })
+                    add(DrawerOption("reset", "Reset delay ($delayMs ms)", false) { onDelay(0) })
+                }
                 tracks.subtitles.forEach { track ->
                     add(
                         DrawerOption(

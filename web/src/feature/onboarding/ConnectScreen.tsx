@@ -37,13 +37,13 @@ const METHOD_META: Record<ConnectMethod, ConnectMethodMeta> = {
   },
   local: {
     id: "local",
-    label: "Local password",
+    label: "Account",
     submitLabel: "Sign in",
     secretName: "password",
   },
   jellyfin: {
     id: "jellyfin",
-    label: "Jellyfin account",
+    label: "Account",
     submitLabel: "Sign in",
     secretName: "password",
   },
@@ -87,8 +87,7 @@ function writeLastServerUrl(url: string): void {
 }
 
 function availableConnectMethods(jellyfinEnabled: boolean): ConnectMethod[] {
-  const list: ConnectMethod[] = ["code", "local"];
-  if (jellyfinEnabled) list.push("jellyfin");
+  const list: ConnectMethod[] = ["code", jellyfinEnabled ? "jellyfin" : "local"];
   list.push("token");
   return list;
 }
@@ -108,8 +107,9 @@ function isConnectFormReady(
   switch (method) {
     case "code":
       return normalizePairingCode(code).length > 0;
-    case "local":
     case "jellyfin":
+      return username.trim().length > 0;
+    case "local":
       return username.trim().length > 0 && password.length > 0;
     case "token":
       return token.trim().length > 0;
@@ -136,7 +136,7 @@ function describeAddressProblem(error: unknown): string {
   if (!(error instanceof ApiError)) return "Something went wrong. Try again.";
   switch (error.kind) {
     case "Network":
-      return "Constellarr could not be reached at this address. Check the address and that this TV is on the same network or VPN as the server.";
+      return "Constellarr could not be reached at this address. Check the address and network. Packaged TV apps also need a server address that permits cross-origin TV requests.";
     case "Redirected":
       return error.message;
     case "NotFound":
@@ -688,7 +688,7 @@ export function ConnectScreen(props: {
                   <div>
                     <div className="tv-field">
                       <label htmlFor="connect-username" className="tv-field__label">
-                        {activeMethod === "jellyfin" ? "Jellyfin name" : "Name"}
+                        Account name
                       </label>
                       <input
                         id="connect-username"
@@ -709,7 +709,7 @@ export function ConnectScreen(props: {
                     </div>
                     <div className="tv-field">
                       <label htmlFor="connect-password" className="tv-field__label">
-                        Password
+                        {activeMethod === "jellyfin" ? "Password (if set)" : "Password"}
                       </label>
                       <input
                         id="connect-password"
@@ -739,8 +739,7 @@ export function ConnectScreen(props: {
                         color: "var(--color-muted-foreground)",
                       }}
                     >
-                      Paste an API token or setup JSON copied from Settings in the web app. Signing
-                      out later only forgets a pasted token.
+                      Paste an API token or setup JSON copied from Settings in the web app. For playback, use a pairing code or account.
                     </p>
                     <div className="tv-field">
                       <label htmlFor="connect-token" className="tv-field__label">

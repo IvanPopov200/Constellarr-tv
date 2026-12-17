@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import type { PlaybackTarget } from "../api/playback";
 import { DownloadsApi } from "../api/downloads";
 import { DownloadsScreen } from "../feature/downloads/DownloadsScreen";
-import { ExploreScreen } from "../feature/explore/ExploreScreen";
+import { ExploreScreen, type ExplorePosition } from "../feature/explore/ExploreScreen";
 import { ExploreTitleScreen } from "../feature/explore/ExploreTitleScreen";
 import { RequestsScreen } from "../feature/explore/RequestsScreen";
 import type { SessionManager, SessionState } from "../session";
@@ -21,6 +21,7 @@ const ACTIVE_DOWNLOAD_STATES = new Set([
 ]);
 
 export interface FullFlavorRouteHandlers {
+  explorePosition: { current: ExplorePosition | null };
   signedIn: Extract<SessionState, { status: "signedIn" }>;
   session: SessionManager;
   onPlay: (target: PlaybackTarget) => void;
@@ -39,6 +40,7 @@ export function renderFullFlavorRoute(
     case "explore":
       return (
         <ExploreScreen
+          position={handlers.explorePosition}
           signedIn={handlers.signedIn}
           session={handlers.session}
           onOpenMovie={handlers.onOpenMovie}

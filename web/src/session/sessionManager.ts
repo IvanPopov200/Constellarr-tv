@@ -240,9 +240,7 @@ export class SessionManager {
     if (!this.sseAbort) {
       this.startSseFor(this.stateValue.connection, this.stateValue.api);
     }
-    if (this.stateValue.user === null || this.stateValue.unreachable) {
-      this.recheckAuth();
-    }
+    this.recheckAuth();
   }
 
   onBackground(): void {

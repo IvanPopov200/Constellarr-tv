@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -19,12 +18,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,10 +38,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.constellarr.tv.core.api.AddChoice
-import app.constellarr.tv.core.api.AddOptions
+import app.constellarr.tv.core.ui.TrailerButton
 import app.constellarr.tv.core.api.DiscoveryApi
-import app.constellarr.tv.core.api.ExploreCard
 import app.constellarr.tv.core.api.ExploreRow
 import app.constellarr.tv.core.api.MediaRequest
 import app.constellarr.tv.core.api.Permissions
@@ -58,7 +51,6 @@ import app.constellarr.tv.core.api.TitleView
 import app.constellarr.tv.core.session.SessionManager
 import app.constellarr.tv.core.session.SessionState
 import app.constellarr.tv.core.theme.ConstellarrColors
-import app.constellarr.tv.core.theme.ConstellarrRadius
 import app.constellarr.tv.core.theme.ConstellarrSpace
 import app.constellarr.tv.core.theme.ConstellarrType
 import app.constellarr.tv.core.ui.ArtworkRequest
@@ -83,10 +75,7 @@ import app.constellarr.tv.core.ui.resolveArtwork
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private sealed interface TitlePendingConfirm {
-    data class Add(val choice: AddChoice, val confirmLabel: String) : TitlePendingConfirm
-    data object Request : TitlePendingConfirm
-}
+private enum class TitlePendingConfirm { Manual, Request }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -140,9 +129,7 @@ fun ExploreTitleScreen(
     var relatedTick by remember { mutableIntStateOf(0) }
 
     var userRequest by remember(signedIn.connection, normalizedType, tmdbId) { mutableStateOf<MediaRequest?>(null) }
-    var addOptions by remember(signedIn.connection, normalizedType) { mutableStateOf<AddOptions?>(null) }
-    var addChoice by remember(normalizedType, tmdbId) { mutableStateOf(defaultAddChoice(normalizedType)) }
-    var showAddOptions by remember(normalizedType, tmdbId) { mutableStateOf(false) }
+    var seasons by remember(normalizedType, tmdbId) { mutableStateOf(emptyList<Int>()) }
 
     var pendingConfirm by remember { mutableStateOf<TitlePendingConfirm?>(null) }
     var actionBusy by remember { mutableStateOf(false) }
@@ -178,7 +165,7 @@ fun ExploreTitleScreen(
 
     val loadedCard = titleView?.card
     val canReadRequests = signedIn.hasPermission(Permissions.REQUESTS_READ)
-    val canWriteLibrary = signedIn.hasPermission(Permissions.LIBRARY_WRITE)
+    val canWriteLibrary = signedIn.hasPermission(Permissions.LIBRARY_WRITE) && signedIn.hasPermission(Permissions.LIBRARY_READ)
 
     LaunchedEffect(signedIn.connection, loadedCard?.imdbId, loadedCard?.mediaType, canReadRequests, reloadTick) {
         val imdbId = loadedCard?.imdbId?.takeIf { it.isNotBlank() }
@@ -205,19 +192,6 @@ fun ExploreTitleScreen(
         }
     }
 
-    LaunchedEffect(signedIn.connection, normalizedType, canWriteLibrary) {
-        if (!canWriteLibrary) {
-            addOptions = null
-            return@LaunchedEffect
-        }
-        try {
-            addOptions = DiscoveryApi.getAddOptions(signedIn.api, normalizedType)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            addOptions = AddOptions(emptyList(), emptyList())
-        }
-    }
 
     val sseConnected by sessionManager.sseConnected.collectAsState()
     LaunchedEffect(signedIn.connection, sessionManager) {
@@ -304,7 +278,10 @@ fun ExploreTitleScreen(
         else -> {
             val view = titleView ?: return
             val card = view.card
-            val action = resolveTitleAction(card) { signedIn.hasPermission(it) }
+            val canRequest = card.canRequest(signedIn)
+            val scopeLabel = if (card.mediaType != "tv") card.title else
+                if (seasons.isEmpty()) "${card.title} (all seasons, including future seasons)"
+                else "${card.title} (seasons ${seasons.sorted().joinToString()})"
             val status = exploreCardStatus(card)
             val meta = listOfNotNull(
                 card.year?.takeIf { it > 0 }?.toString(),
@@ -335,67 +312,49 @@ fun ExploreTitleScreen(
                         rating = card.rating.takeIf { it > 0.0 },
                         status = status,
                         primaryAction = {
-                            HeroPrimaryCta(
-                                card = card,
-                                action = action,
-                                choice = addChoice,
-                                busy = actionBusy,
-                                onPlay = onPlay,
-                                onOpenMovie = onOpenMovie,
-                                onOpenSeries = onOpenSeries,
-                                onPromptAdd = { chosen, label ->
-                                    confirmError = null
-                                    pendingConfirm = TitlePendingConfirm.Add(chosen, label)
-                                },
-                                onPromptRequest = {
-                                    confirmError = null
-                                    pendingConfirm = TitlePendingConfirm.Request
-                                },
-                                onBack = onBack,
-                            )
+                            val id = card.libraryId
+                            when {
+                                !id.isNullOrBlank() && card.mediaType == "movie" && card.libraryStatus == "available" ->
+                                    TvPrimaryButton("Play", { onPlay(PlaybackTarget.Movie(id)) })
+                                !id.isNullOrBlank() -> TvPrimaryButton("Open in library", {
+                                    if (card.mediaType == "movie") onOpenMovie(id) else onOpenSeries(id)
+                                })
+                                canRequest -> TvPrimaryButton("Request title", { pendingConfirm = TitlePendingConfirm.Request })
+                                canWriteLibrary -> TvPrimaryButton("Choose release", { pendingConfirm = TitlePendingConfirm.Manual })
+                                else -> TvSecondaryButton("Back", onBack)
+                            }
                         },
                         secondaryAction = {
-                            HeroSecondaryCta(
-                                card = card,
-                                action = action,
-                                showAddOptions = showAddOptions,
-                                busy = actionBusy,
-                                onOpenMovie = onOpenMovie,
-                                onToggleAddOptions = { showAddOptions = !showAddOptions },
-                                onBack = onBack,
-                            )
+                            TrailerButton(view.trailers.firstOrNull()?.key)
                         },
                     )
                 }
-
-                if (action == TitleAction.Add && card.imdbId.isNullOrBlank()) {
-                    item(key = "title-no-imdb") {
-                        TvCallout(
-                            title = "No IMDb match",
-                            message = "TMDB has no IMDb ID for this title yet, so the library cannot add it.",
-                            tone = StatusTone.Signal,
-                            modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
-                        )
+                if (canRequest && card.mediaType == "tv" && view.seasons.any { it.number > 0 }) {
+                    item {
+                        Column(Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal)) {
+                            Text("Request seasons", style = ConstellarrType.Heading)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                TvFilterChip("All seasons", seasons.isEmpty(), onClick = { seasons = emptyList() })
+                                view.seasons.filter { it.number > 0 }.forEach { season ->
+                                    val n = season.number
+                                    TvFilterChip("S$n", n in seasons, onClick = {
+                                        seasons = if (n in seasons) seasons - n else seasons + n
+                                    })
+                                }
+                            }
+                            TvSecondaryButton("Request selection", { pendingConfirm = TitlePendingConfirm.Request })
+                        }
+                    }
+                } else if (canRequest && !card.libraryId.isNullOrBlank()) {
+                    item {
+                        TvSecondaryButton("Request title", { pendingConfirm = TitlePendingConfirm.Request },
+                            modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal))
                     }
                 }
-
-                if (action == TitleAction.Add && showAddOptions && !card.imdbId.isNullOrBlank()) {
-                    item(key = "title-add-options") {
-                        AddOptionsPanel(
-                            choice = addChoice,
-                            options = addOptions,
-                            busy = actionBusy,
-                            onChoiceChange = { addChoice = it },
-                            onAddWithoutSearch = {
-                                val movieChoice = addChoice as? AddChoice.Movie ?: return@AddOptionsPanel
-                                confirmError = null
-                                pendingConfirm = TitlePendingConfirm.Add(
-                                    choice = movieChoice.copy(search = false),
-                                    confirmLabel = "Add",
-                                )
-                            },
-                            modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
-                        )
+                if (canRequest && canWriteLibrary && card.libraryId.isNullOrBlank()) {
+                    item {
+                        TvSecondaryButton("Choose release", { pendingConfirm = TitlePendingConfirm.Manual },
+                            modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal))
                     }
                 }
 
@@ -405,7 +364,7 @@ fun ExploreTitleScreen(
                         val note = state.detail ?: "Requested ${formatRelativeOrDate(req.createdAt)}"
                         TvCallout(
                             title = "Your request · ${state.status.label}",
-                            message = note,
+                            message = note + req.seasonSuffix(),
                             tone = state.status.tone,
                             modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
                         )
@@ -523,6 +482,7 @@ fun ExploreTitleScreen(
                                         progress = if (relCard.libraryStatus == "downloading") relCard.progress?.toFloat() else null,
                                         onClick = {
                                             openExploreCard(
+                                                signedIn = signedIn,
                                                 card = relCard,
                                                 onOpenMovie = onOpenMovie,
                                                 onOpenSeries = onOpenSeries,
@@ -537,61 +497,29 @@ fun ExploreTitleScreen(
                 }
             }
 
-            when (val confirm = pendingConfirm) {
-                is TitlePendingConfirm.Add -> {
-                    val imdbId = card.imdbId.orEmpty()
-                    TvConfirmDialog(
-                        title = "Add ${card.title}?",
-                        message = describeAdd(card.title, confirm.choice, addOptions),
-                        confirmLabel = confirm.confirmLabel,
-                        busy = actionBusy,
-                        error = confirmError,
-                        onDismiss = {
-                            confirmError = null
-                            pendingConfirm = null
-                        },
-                        onConfirm = {
-                            if (actionBusy || imdbId.isBlank()) return@TvConfirmDialog
+            pendingConfirm?.let { choice ->
+                val manual = choice == TitlePendingConfirm.Manual
+                TvConfirmDialog(
+                    title = if (manual) "Choose a release for ${card.title}?" else "Request $scopeLabel?",
+                    message = if (manual) "Constellarr will add this title for manual selection. No download starts until you confirm a release."
+                        else "Send this request for approval. Existing requests will include any additional seasons.",
+                    confirmLabel = if (manual) "Continue" else "Request",
+                    busy = actionBusy, error = confirmError,
+                    onDismiss = { confirmError = null; pendingConfirm = null },
+                    onConfirm = {
+                        if (!actionBusy) {
                             actionBusy = true
                             confirmError = null
                             scope.launch {
                                 try {
-                                    val id = DiscoveryApi.addTitle(signedIn.api, card, imdbId, confirm.choice)
-                                    pendingConfirm = null
-                                    if (card.mediaType == "movie") onOpenMovie(id) else onOpenSeries(id)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Throwable) {
-                                    confirmError = describeApiError(e)
-                                } finally {
-                                    actionBusy = false
-                                }
-                            }
-                        },
-                    )
-                }
-
-                TitlePendingConfirm.Request -> {
-                    val scopePhrase = if (card.mediaType == "tv") "${card.title}, every season," else card.title
-                    TvConfirmDialog(
-                        title = "Request ${card.title}?",
-                        message = "An administrator will be asked to add $scopePhrase to the library. You can follow its progress here.",
-                        confirmLabel = "Request",
-                        busy = actionBusy,
-                        error = confirmError,
-                        onDismiss = {
-                            confirmError = null
-                            pendingConfirm = null
-                        },
-                        onConfirm = {
-                            if (actionBusy) return@TvConfirmDialog
-                            actionBusy = true
-                            confirmError = null
-                            scope.launch {
-                                try {
-                                    DiscoveryApi.requestTitle(signedIn.api, card.mediaType, card.tmdbId)
+                                    val updated = DiscoveryApi.acquire(signedIn.api, card, manual, seasons)
+                                    titleView = view.copy(card = updated)
                                     pendingConfirm = null
                                     reloadTick++
+                                    val id = updated.libraryId
+                                    if (manual && !id.isNullOrBlank()) {
+                                        if (card.mediaType == "movie") onOpenMovie(id) else onOpenSeries(id)
+                                    }
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Throwable) {
@@ -600,276 +528,12 @@ fun ExploreTitleScreen(
                                     actionBusy = false
                                 }
                             }
-                        },
-                    )
-                }
-
-                null -> Unit
-            }
-        }
-    }
-}
-
-@Composable
-private fun HeroPrimaryCta(
-    card: ExploreCard,
-    action: TitleAction,
-    choice: AddChoice,
-    busy: Boolean,
-    onPlay: (PlaybackTarget) -> Unit,
-    onOpenMovie: (String) -> Unit,
-    onOpenSeries: (String) -> Unit,
-    onPromptAdd: (AddChoice, String) -> Unit,
-    onPromptRequest: () -> Unit,
-    onBack: () -> Unit,
-) {
-    when (action) {
-        TitleAction.Library -> {
-            val libraryId = card.libraryId ?: return
-            if (card.mediaType == "movie" && card.libraryStatus == "available") {
-                TvPrimaryButton(
-                    label = "Play",
-                    icon = Icons.Rounded.PlayArrow,
-                    onClick = { onPlay(PlaybackTarget.Movie(libraryId)) },
-                )
-            } else {
-                TvPrimaryButton(
-                    label = "Open in library",
-                    icon = Icons.Rounded.PlayArrow,
-                    onClick = {
-                        if (card.mediaType == "movie") onOpenMovie(libraryId) else onOpenSeries(libraryId)
+                        }
                     },
                 )
             }
         }
-
-        TitleAction.Add -> {
-            if (card.imdbId.isNullOrBlank()) {
-                TvSecondaryButton(
-                    label = "Back",
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    onClick = onBack,
-                )
-            } else {
-                val searches = choice is AddChoice.Movie || (choice is AddChoice.Tv && choice.monitor != "none")
-                val label = if (searches) "Add and search" else "Add"
-                val submitted = when (choice) {
-                    is AddChoice.Movie -> choice.copy(search = true)
-                    is AddChoice.Tv -> choice.copy(search = choice.monitor != "none")
-                }
-                TvPrimaryButton(
-                    label = label,
-                    icon = Icons.Rounded.Add,
-                    busy = busy,
-                    onClick = { onPromptAdd(submitted, label) },
-                )
-            }
-        }
-
-        TitleAction.Request -> {
-            TvPrimaryButton(
-                label = "Request title",
-                icon = Icons.Rounded.Add,
-                busy = busy,
-                onClick = onPromptRequest,
-            )
-        }
-
-        TitleAction.Requested, TitleAction.None -> {
-            TvSecondaryButton(
-                label = "Back",
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                onClick = onBack,
-            )
-        }
     }
-}
-
-@Composable
-private fun HeroSecondaryCta(
-    card: ExploreCard,
-    action: TitleAction,
-    showAddOptions: Boolean,
-    busy: Boolean,
-    onOpenMovie: (String) -> Unit,
-    onToggleAddOptions: () -> Unit,
-    onBack: () -> Unit,
-) {
-    when (action) {
-        TitleAction.Library -> {
-            val libraryId = card.libraryId
-            if (libraryId != null && card.mediaType == "movie" && card.libraryStatus == "available") {
-                TvSecondaryButton(
-                    label = "Open in library",
-                    onClick = { onOpenMovie(libraryId) },
-                )
-            } else {
-                TvSecondaryButton(
-                    label = "Back",
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    onClick = onBack,
-                )
-            }
-        }
-
-        TitleAction.Add -> {
-            if (!card.imdbId.isNullOrBlank()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm)) {
-                    TvSecondaryButton(
-                        label = if (showAddOptions) "Hide add options" else "Add options",
-                        icon = Icons.Rounded.Tune,
-                        enabled = !busy,
-                        onClick = onToggleAddOptions,
-                    )
-                    TvSecondaryButton(
-                        label = "Back",
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        enabled = !busy,
-                        onClick = onBack,
-                    )
-                }
-            }
-        }
-
-        TitleAction.Request -> {
-            TvSecondaryButton(
-                label = "Back",
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                enabled = !busy,
-                onClick = onBack,
-            )
-        }
-
-        TitleAction.Requested, TitleAction.None -> Unit
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun AddOptionsPanel(
-    choice: AddChoice,
-    options: AddOptions?,
-    busy: Boolean,
-    onChoiceChange: (AddChoice) -> Unit,
-    onAddWithoutSearch: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val shape = RoundedCornerShape(ConstellarrRadius.Xl)
-    val profiles = options?.profiles.orEmpty()
-    val roots = options?.roots.orEmpty()
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(ConstellarrColors.Card)
-            .border(1.dp, ConstellarrColors.Border, shape)
-            .padding(ConstellarrSpace.Xl),
-        verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Lg),
-    ) {
-        Text(text = "Add options", style = ConstellarrType.Heading)
-
-        if (profiles.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm)) {
-                Text(text = "Quality profile", style = ConstellarrType.Label.copy(color = ConstellarrColors.MutedForeground))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-                    verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-                ) {
-                    TvFilterChip(
-                        label = "Server default",
-                        selected = choice.profileId.isEmpty(),
-                        onClick = { onChoiceChange(choice.withProfile("")) },
-                    )
-                    profiles.forEach { profile ->
-                        TvFilterChip(
-                            label = profile.name,
-                            selected = choice.profileId == profile.id,
-                            onClick = { onChoiceChange(choice.withProfile(profile.id)) },
-                        )
-                    }
-                }
-            }
-        }
-
-        if (roots.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm)) {
-                Text(text = "Root folder", style = ConstellarrType.Label.copy(color = ConstellarrColors.MutedForeground))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-                    verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-                ) {
-                    TvFilterChip(
-                        label = "Server default",
-                        selected = choice.rootId.isEmpty(),
-                        onClick = { onChoiceChange(choice.withRoot("")) },
-                    )
-                    roots.forEach { root ->
-                        TvFilterChip(
-                            label = root.path,
-                            selected = choice.rootId == root.id,
-                            onClick = { onChoiceChange(choice.withRoot(root.id)) },
-                        )
-                    }
-                }
-            }
-        }
-
-        when (choice) {
-            is AddChoice.Movie -> {
-                Column(verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm)) {
-                    Text(text = "Monitoring", style = ConstellarrType.Label.copy(color = ConstellarrColors.MutedForeground))
-                    Row(horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm)) {
-                        TvFilterChip(
-                            label = "Monitored",
-                            selected = choice.monitored,
-                            onClick = { onChoiceChange(choice.copy(monitored = true)) },
-                        )
-                        TvFilterChip(
-                            label = "Not monitored",
-                            selected = !choice.monitored,
-                            onClick = { onChoiceChange(choice.copy(monitored = false)) },
-                        )
-                    }
-                }
-                TvSecondaryButton(
-                    label = "Add without searching",
-                    enabled = !busy,
-                    onClick = onAddWithoutSearch,
-                )
-            }
-
-            is AddChoice.Tv -> {
-                Column(verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm)) {
-                    Text(text = "Monitor mode", style = ConstellarrType.Label.copy(color = ConstellarrColors.MutedForeground))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-                        verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-                    ) {
-                        SERIES_MONITOR_OPTIONS.forEach { (value, label) ->
-                            TvFilterChip(
-                                label = label,
-                                selected = choice.monitor == value,
-                                onClick = {
-                                    onChoiceChange(choice.copy(monitor = value, search = value != "none"))
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun AddChoice.withProfile(profileId: String): AddChoice = when (this) {
-    is AddChoice.Movie -> copy(profileId = profileId)
-    is AddChoice.Tv -> copy(profileId = profileId)
-}
-
-private fun AddChoice.withRoot(rootId: String): AddChoice = when (this) {
-    is AddChoice.Movie -> copy(rootId = rootId)
-    is AddChoice.Tv -> copy(rootId = rootId)
 }
 
 @Composable

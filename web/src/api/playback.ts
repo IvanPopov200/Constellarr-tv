@@ -359,6 +359,9 @@ function mapSetupFailure(step: "session" | "item", error: unknown): never {
       { passwordRequired: true },
     );
   }
+  if (error.errorCode === "device_token_required") {
+    throw new ApiError("Forbidden", "Playback requires a device sign-in. Sign out and use a pairing code or your account.", 403);
+  }
   if (step === "session" && error.status === 409) {
     throw new ApiError(
       "Invalid",
