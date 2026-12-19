@@ -267,3 +267,26 @@ internal fun openExploreCard(
         onOpenExploreTitle(card.mediaType, card.tmdbId)
     }
 }
+
+/** Discover keeps its rows when filtered: each row keeps only matching titles, and empty rows drop out. */
+fun filterDiscoverRows(rows: List<ExploreRow>, filter: ExploreKindFilter, genre: String?): List<ExploreRow> = rows
+    .map { row ->
+        row.copy(
+            cards = row.cards.filter {
+                (filter.wireValue == null || it.mediaType == filter.wireValue) && (genre.isNullOrBlank() || genre in it.genres)
+            },
+        )
+    }
+    .filter { it.cards.isNotEmpty() }
+
+/** Genres across Discover, most common first. */
+fun discoverGenres(rows: List<ExploreRow>): List<String> = rows
+    .flatMap { it.cards }
+    .distinctBy { it.mediaType to it.tmdbId }
+    .flatMap { it.genres }
+    .filter { it.isNotBlank() }
+    .groupingBy { it }
+    .eachCount()
+    .entries
+    .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+    .map { it.key }

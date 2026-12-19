@@ -5,8 +5,9 @@ import kotlinx.serialization.Serializable
 @Serializable
 data object HomeRoute
 
+/** [kind] is "movie" for the Movies tab and "tv" for the Shows tab. */
 @Serializable
-data object LibraryRoute
+data class LibraryRoute(val kind: String = "movie")
 
 @Serializable
 data object SearchRoute
@@ -33,8 +34,9 @@ data class ExploreTitleRoute(val mediaType: String, val tmdbId: Int)
 data object RequestsRoute
 
 // Only Constellarr IDs travel through navigation routes; stream URLs and tokens never do.
+// A negative start means "ask Jellyfin for the resume point"; zero or more starts there without asking.
 @Serializable
-data class PlayerMovieRoute(val movieId: String)
+data class PlayerMovieRoute(val movieId: String, val startSeconds: Double = -1.0)
 
 @Serializable
-data class PlayerEpisodeRoute(val seriesId: String, val episodeId: String)
+data class PlayerEpisodeRoute(val seriesId: String, val episodeId: String, val startSeconds: Double = -1.0)

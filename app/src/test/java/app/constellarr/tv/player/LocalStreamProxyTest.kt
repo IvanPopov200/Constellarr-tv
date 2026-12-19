@@ -72,6 +72,7 @@ class LocalStreamProxyTest {
             }
 
             assertEquals(1, observedPaths.size)
+            assertEquals(4L, proxy.receivedBytes)
             assertTrue(observedPaths[0].contains("ApiKey=jf_secret_123"))
             assertEquals("bytes=4-7", observedRanges[0])
         } finally {
@@ -109,6 +110,7 @@ class LocalStreamProxyTest {
             }
 
             assertEquals(2, blockedCount.get())
+            assertEquals(0L, proxy.receivedBytes)
             assertEquals("Redirect target must never be contacted", 0, redirectServer.requestCount)
         } finally {
             proxy.close()

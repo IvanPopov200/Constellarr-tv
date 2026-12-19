@@ -97,7 +97,29 @@ fun rankLibrarySearch(
 private fun matchTier(title: String, year: Int, needle: String): Int? {
     val normalizedTitle = title.trim().lowercase(Locale.US)
     if (normalizedTitle.startsWith(needle)) return 0
-    if (normalizedTitle.contains(needle)) return 1
-    if (year > 0 && year.toString().contains(needle)) return 2
+    // "dark" finds "The Dark Knight" before titles that only contain the letters.
+    if (normalizedTitle.split(WORD_BREAK).any { it.startsWith(needle) }) return 1
+    if (normalizedTitle.contains(needle)) return 2
+    if (year > 0 && year.toString().contains(needle)) return 3
     return null
+}
+
+private val WORD_BREAK = Regex("[^\\p{L}\\p{N}]+")
+
+/** Searches typed this session, newest first, for the Search screen's shortcuts. */
+object RecentSearches {
+    private const val MAX = 8
+    private val items = ArrayDeque<String>()
+
+    @Synchronized
+    fun all(): List<String> = items.toList()
+
+    @Synchronized
+    fun remember(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return
+        items.removeAll { it.equals(trimmed, ignoreCase = true) }
+        items.addFirst(trimmed)
+        while (items.size > MAX) items.removeLast()
+    }
 }

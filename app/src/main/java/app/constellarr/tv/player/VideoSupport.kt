@@ -61,7 +61,7 @@ private fun deviceHasHardwareDecoder(mediaType: String, width: Int, height: Int)
         true
     }
 
-private fun MediaCodecInfo.isHardware(): Boolean =
+internal fun MediaCodecInfo.isHardware(): Boolean =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         isHardwareAccelerated
     } else {

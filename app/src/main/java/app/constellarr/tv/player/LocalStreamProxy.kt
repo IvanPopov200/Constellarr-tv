@@ -20,6 +20,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 // Loopback proxy so libVLC media and subtitle requests use OkHttp without following redirects or exposing tokens.
 internal class LocalStreamProxy(
@@ -35,6 +36,8 @@ internal class LocalStreamProxy(
     private val serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     private val secret: String = generateSecret()
     private val closed = AtomicBoolean(false)
+    private val bytesRead = AtomicLong()
+    val receivedBytes: Long get() = bytesRead.get()
     private val activeCalls: MutableSet<Call> = Collections.newSetFromMap(ConcurrentHashMap())
 
     @Volatile
@@ -211,6 +214,7 @@ internal class LocalStreamProxy(
                     while (!closed.get()) {
                         val count = bodyStream.read(buffer)
                         if (count <= 0) break
+                        bytesRead.addAndGet(count.toLong())
                         output.write(buffer, 0, count)
                     }
                     output.flush()

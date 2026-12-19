@@ -24,6 +24,17 @@ sealed interface PlaybackTarget {
     data class Episode(val seriesId: String, val episodeId: String) : PlaybackTarget
 }
 
+/** Where playback starts: a position in seconds, or one of these choices. */
+object PlayStart {
+    /** Ask whether to resume when Jellyfin has a resume point. */
+    const val ASK = -1.0
+
+    /** Resume at Jellyfin's resume point without asking, or start from the beginning. */
+    const val RESUME = -2.0
+
+    const val BEGINNING = 0.0
+}
+
 @Serializable
 data class JellyfinSession(
     val serverURL: String,
@@ -45,6 +56,20 @@ data class ExternalSubtitle(
     override fun toString(): String = "ExternalSubtitle(label=$label)"
 }
 
+/**
+ * An audio or subtitle track as Jellyfin describes it. The player lines these up with libVLC's
+ * tracks to know a track's language and kind when libVLC does not, as for external subtitles.
+ */
+data class StreamTrack(
+    val language: String?,
+    val title: String?,
+    val displayTitle: String?,
+    val forced: Boolean = false,
+    val hearingImpaired: Boolean = false,
+    val isDefault: Boolean = false,
+    val external: Boolean = false,
+)
+
 // The video in the original file, as Jellyfin describes it.
 data class OriginalVideo(
     val codec: String,
@@ -52,6 +77,9 @@ data class OriginalVideo(
     val height: Int,
     // Dolby Vision with no HDR10, HLG or SDR layer to fall back on.
     val dolbyVisionOnly: Boolean,
+    val rangeType: String? = null,
+    val bitDepth: Int? = null,
+    val frameRate: Double? = null,
 )
 
 data class PlaybackPlan(
@@ -68,6 +96,10 @@ data class PlaybackPlan(
     val durationSeconds: Double,
     val resumeSeconds: Double,
     val originalVideo: OriginalVideo? = null,
+    // In libVLC's order: the file's own tracks by index, then the external subtitles in the order
+    // they are added to the player.
+    val audioStreams: List<StreamTrack> = emptyList(),
+    val subtitleStreams: List<StreamTrack> = emptyList(),
 ) {
     override fun toString(): String =
         "PlaybackPlan(itemId=$itemId, method=$method, title=$title, durationSeconds=$durationSeconds)"
@@ -123,6 +155,24 @@ private data class JellyfinMediaStream(
     @SerialName("Width") val width: Int? = null,
     @SerialName("Height") val height: Int? = null,
     @SerialName("VideoRangeType") val videoRangeType: String? = null,
+    @SerialName("BitDepth") val bitDepth: Int? = null,
+    @SerialName("RealFrameRate") val realFrameRate: Double? = null,
+    @SerialName("AverageFrameRate") val averageFrameRate: Double? = null,
+    @SerialName("Language") val language: String? = null,
+    @SerialName("Title") val title: String? = null,
+    @SerialName("IsForced") val isForced: Boolean = false,
+    @SerialName("IsDefault") val isDefault: Boolean = false,
+    @SerialName("IsHearingImpaired") val isHearingImpaired: Boolean = false,
+)
+
+private fun JellyfinMediaStream.toStreamTrack(): StreamTrack = StreamTrack(
+    language = language,
+    title = title,
+    displayTitle = displayTitle,
+    forced = isForced,
+    hearingImpaired = isHearingImpaired,
+    isDefault = isDefault,
+    external = isExternal,
 )
 
 @Serializable
@@ -365,6 +415,27 @@ object PlaybackApi {
         return raw.body
     }
 
+    // Read-only Jellyfin access for browsing screens (watched marks, resume points, episode stills).
+    internal suspend fun jellyfinGet(
+        session: JellyfinSession,
+        httpClient: OkHttpClient,
+        path: String,
+        query: Map<String, String> = emptyMap(),
+        appVersion: String = "0.1.0",
+    ): String = jellyfinRequest(session, httpClient, appVersion, "GET", path, query)
+
+    internal suspend fun jellyfinPost(
+        session: JellyfinSession,
+        httpClient: OkHttpClient,
+        path: String,
+        query: Map<String, String> = emptyMap(),
+        body: JsonObject = JsonObject(emptyMap()),
+        appVersion: String = "0.1.0",
+    ): String = jellyfinRequest(session, httpClient, appVersion, "POST", path, query, body)
+
+    internal suspend fun jellyfinItemId(client: ApiClient, target: PlaybackTarget): String =
+        client.get<PlaybackItemResponse>(itemPath(target)).itemId
+
     suspend fun connectPlayback(client: ApiClient, password: String) {
         try {
             client.post<PlaybackPasswordBody, Unit>(
@@ -495,8 +566,9 @@ object PlaybackApi {
         }
 
         val encodedSourceId = encodeUriComponent(source.id)
-        val externalSubtitles = source.mediaStreams
+        val externalSubtitleStreams = source.mediaStreams
             .filter { it.type == "Subtitle" && it.isExternal && !it.codec.isNullOrBlank() }
+        val externalSubtitles = externalSubtitleStreams
             .map { s ->
                 val ext = if (s.codec == "subrip") "srt" else s.codec!!
                 ExternalSubtitle(
@@ -518,6 +590,9 @@ object PlaybackApi {
                     height = video.height ?: 0,
                     // Jellyfin names every Dolby Vision file that has a fallback layer "DOVIWith…".
                     dolbyVisionOnly = video.videoRangeType == "DOVI",
+                    rangeType = video.videoRangeType,
+                    bitDepth = video.bitDepth,
+                    frameRate = video.averageFrameRate?.takeIf { it > 0 } ?: video.realFrameRate,
                 )
             }
 
@@ -545,6 +620,24 @@ object PlaybackApi {
             durationSeconds = (item.runTimeTicks ?: 0L) / TICKS_PER_SECOND,
             resumeSeconds = (item.userData?.playbackPositionTicks ?: 0L) / TICKS_PER_SECOND,
             originalVideo = originalVideo,
+            // A converted stream has one audio track and none of the file's subtitles; the external
+            // subtitles are added to it all the same.
+            audioStreams = if (converted) {
+                emptyList()
+            } else {
+                source.mediaStreams
+                    .filter { it.type == "Audio" && !it.isExternal }
+                    .sortedBy { it.index }
+                    .map { it.toStreamTrack() }
+            },
+            subtitleStreams = if (converted) {
+                emptyList()
+            } else {
+                source.mediaStreams
+                    .filter { it.type == "Subtitle" && !it.isExternal }
+                    .sortedBy { it.index }
+                    .map { it.toStreamTrack() }
+            } + externalSubtitleStreams.map { it.toStreamTrack() },
         )
     }
 

@@ -2,22 +2,31 @@
 
 ## Local Android TV Emulator (Linux with KVM)
 
-Install the emulator and an Android TV system image:
+For daily testing, open `constellarr_tv` in the T3 Code Device panel or Android Studio Device Manager. Once it has booted, run this from the repository root.
 
 ```sh
-sdkmanager "emulator" "system-images;android-36;android-tv;x86_64"
-echo "no" | avdmanager create avd --force -n constellarr_tv \
+./tools/install-tv.sh
+```
+
+Open Constellarr TV from the emulator's Apps screen. The script builds the debug APK and updates only the running `constellarr_tv` emulator, preserving its app data. It checks the AVD name each time so you can keep a phone emulator connected too.
+
+### First-time setup
+
+With the Android SDK command-line tools on your PATH, install the emulator and create the 1080p TV device once.
+
+```sh
+sdkmanager "platform-tools" "emulator" "system-images;android-36;android-tv;x86_64"
+echo "no" | avdmanager create avd -n constellarr_tv \
   -k "system-images;android-36;android-tv;x86_64" --device "tv_1080p"
 ```
 
-Build and install the debug APK:
+Gradle needs `ANDROID_HOME` or an `sdk.dir` entry in the untracked `local.properties`. To start the TV from a terminal with the default Linux SDK location, run the following in a separate terminal.
 
 ```sh
-./gradlew assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+"${ANDROID_HOME:-$HOME/Android/Sdk}/emulator/emulator" -avd constellarr_tv
 ```
 
-When connecting to a Constellarr server running on the host machine, use `http://10.0.2.2:8080` from inside the emulator (or reverse-forward with `adb reverse tcp:8080 tcp:8080` and connect to `http://127.0.0.1:8080`).
+To connect to a Constellarr server running on the host, use `http://10.0.2.2:8080` inside the emulator. Substitute the host server's port if it differs. For a loopback connection, use the serial printed by the install script in `adb -s <serial> reverse tcp:8080 tcp:8080` and connect to `http://127.0.0.1:8080`.
 
 ## Physical Android TV Hardware
 

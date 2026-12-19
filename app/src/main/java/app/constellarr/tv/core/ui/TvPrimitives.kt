@@ -26,7 +26,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,8 +41,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -306,49 +309,35 @@ fun TvSecondaryButton(
     enabled: Boolean = true,
     destructive: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(ConstellarrRadius.Md)
+    // Marquee button: translucent at rest, solid when focused, so focus reads at a glance.
+    val shape = RoundedCornerShape(7.dp)
     val interactive = enabled && !busy
-    val contentTint = if (destructive) ConstellarrColors.Destructive else ConstellarrColors.Foreground
-    val restBorderColor = if (destructive) {
-        ConstellarrColors.Destructive.copy(alpha = 0.45f)
-    } else {
-        ConstellarrColors.BorderStrong
+    var focused by remember { mutableStateOf(false) }
+    val contentTint = when {
+        focused && destructive -> Color.White
+        focused -> ConstellarrColors.Background
+        destructive -> ConstellarrColors.Destructive
+        else -> ConstellarrColors.Foreground
     }
-    val focusedBorderColor = if (destructive) ConstellarrColors.Destructive else ConstellarrColors.Foreground
-    val container = if (destructive) {
-        ConstellarrColors.Destructive.copy(alpha = 0.14f)
-    } else {
-        ConstellarrColors.Raised
-    }
-    val focusedContainer = if (destructive) {
-        ConstellarrColors.Destructive.copy(alpha = 0.24f)
-    } else {
-        ConstellarrColors.Accent
-    }
+    val container = if (destructive) ConstellarrColors.Destructive.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.14f)
+    val focusedContainer = if (destructive) ConstellarrColors.Destructive else ConstellarrColors.Foreground
 
     Surface(
         onClick = { if (interactive) onClick() },
         enabled = interactive,
-        modifier = modifier,
+        modifier = modifier.onFocusChanged { focused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = container,
             contentColor = contentTint,
             focusedContainerColor = focusedContainer,
             focusedContentColor = contentTint,
-            pressedContainerColor = ConstellarrColors.Secondary,
+            pressedContainerColor = focusedContainer.copy(alpha = 0.85f),
             pressedContentColor = contentTint,
-            disabledContainerColor = ConstellarrColors.Card,
+            disabledContainerColor = Color.White.copy(alpha = 0.06f),
             disabledContentColor = ConstellarrColors.FaintForeground,
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = FocusScale, pressedScale = 0.98f),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, restBorderColor), shape = shape),
-            focusedBorder = Border(
-                border = BorderStroke(FocusBorderWidth, focusedBorderColor),
-                shape = shape,
-            ),
-        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f, pressedScale = 0.98f),
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
         Box(
@@ -398,65 +387,14 @@ fun TvFilterChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(ConstellarrRadius.Full)
-    val container = if (selected) ConstellarrColors.Primary else ConstellarrColors.Card
-    val content = if (selected) ConstellarrColors.PrimaryForeground else ConstellarrColors.Foreground
-    val countColor = if (selected) {
-        ConstellarrColors.PrimaryForeground.copy(alpha = 0.72f)
-    } else {
-        ConstellarrColors.MutedForeground
-    }
-
-    Surface(
+    // Selected is an underline; focus is a white pill. The two never look alike.
+    MarqueeTab(
+        label = label,
+        selected = selected,
+        count = count,
         onClick = onClick,
         modifier = modifier,
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = container,
-            contentColor = content,
-            focusedContainerColor = if (selected) Color.White else ConstellarrColors.Raised,
-            focusedContentColor = content,
-            pressedContainerColor = ConstellarrColors.Accent,
-            pressedContentColor = ConstellarrColors.Foreground,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = FocusScale, pressedScale = 0.98f),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(
-                border = BorderStroke(1.dp, if (selected) ConstellarrColors.Primary else ConstellarrColors.Border),
-                shape = shape,
-            ),
-            focusedBorder = Border(
-                border = BorderStroke(FocusBorderWidth, ConstellarrColors.Foreground),
-                shape = shape,
-            ),
-        ),
-        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = label,
-                style = ConstellarrType.Label.copy(
-                    color = content,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                maxLines = 1,
-            )
-            if (count != null) {
-                Text(
-                    text = count.toString(),
-                    style = ConstellarrType.Caption.copy(
-                        color = countColor,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    maxLines = 1,
-                )
-            }
-        }
-    }
+    )
 }
 
 @Composable
@@ -534,181 +472,6 @@ internal fun PosterFallbackCard(
 }
 
 @Composable
-fun TvPosterCard(
-    title: String,
-    subtitle: String? = null,
-    artwork: ArtworkRequest? = null,
-    kind: MediaKind = MediaKind.Movie,
-    status: StatusModel? = null,
-    inLibrary: Boolean = false,
-    rating: Double? = null,
-    progress: Float? = null,
-    rank: Int? = null,
-    width: Dp = 156.dp,
-    onClick: () -> Unit,
-    onFocused: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
-) {
-    val posterShape = ShapeLg
-    val rankGutter = if (rank != null) 28.dp else 0.dp
-    // Read focusedState only inside PosterTitle so D-pad navigation skips card recomposition without offscreen FBOs.
-    val focusedState = remember { mutableStateOf(false) }
-    val showStatusLine = status != null && !inLibrary
-
-    Column(
-        modifier = modifier.width(width + rankGutter),
-        verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-    ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            if (rank != null) {
-                Text(
-                    text = rank.toString(),
-                    style = ConstellarrType.HeroTitle.copy(
-                        fontSize = if (rank >= 10) 54.sp else 64.sp,
-                        lineHeight = 60.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = (-3).sp,
-                        fontFeatureSettings = "tnum",
-                        color = ConstellarrColors.Foreground,
-                        shadow = Shadow(
-                            color = Color.Black.copy(alpha = 0.9f),
-                            offset = Offset(0f, 3f),
-                            blurRadius = 10f,
-                        ),
-                    ),
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(bottom = 2.dp),
-                )
-            }
-
-            Surface(
-                onClick = onClick,
-                modifier = Modifier
-                    .padding(start = rankGutter)
-                    .width(width)
-                    .aspectRatio(2f / 3f)
-                    .onFocusChanged { state ->
-                        val nowFocused = state.isFocused
-                        if (nowFocused && !focusedState.value) {
-                            onFocused?.invoke()
-                        }
-                        focusedState.value = nowFocused
-                    },
-                shape = ClickableSurfaceDefaults.shape(shape = posterShape),
-                colors = ClickableSurfaceDefaults.colors(
-                    containerColor = ConstellarrColors.Raised,
-                    contentColor = ConstellarrColors.Foreground,
-                    focusedContainerColor = ConstellarrColors.Raised,
-                    focusedContentColor = ConstellarrColors.Foreground,
-                ),
-                scale = ClickableSurfaceDefaults.scale(focusedScale = FocusScale, pressedScale = 0.98f),
-                border = ClickableSurfaceDefaults.border(
-                    border = Border(border = BorderStroke(1.dp, ConstellarrColors.Border), shape = posterShape),
-                    focusedBorder = Border(
-                        border = BorderStroke(FocusBorderWidth, ConstellarrColors.Foreground),
-                        shape = posterShape,
-                    ),
-                ),
-                glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
-            ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    ConstellarrImage(
-                        request = artwork,
-                        contentDescription = title,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                        error = { PosterFallbackCard(title = title, kind = kind) },
-                    )
-
-                    if (rating != null && rating > 0.0) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(8.dp),
-                        ) {
-                            TvRatingPill(rating = rating)
-                        }
-                    }
-
-                    if (inLibrary) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(
-                                    end = 8.dp,
-                                    bottom = if (progress != null) 14.dp else 8.dp,
-                                )
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(ConstellarrColors.Success),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "In library",
-                                tint = ConstellarrColors.Background,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                    }
-
-                    if (progress != null) {
-                        TvProgressBar(
-                            percent = progress,
-                            active = true,
-                            flush = true,
-                            modifier = Modifier.align(Alignment.BottomCenter),
-                        )
-                    }
-                }
-            }
-        }
-
-        Column(
-            modifier = Modifier.padding(start = rankGutter),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            PosterTitle(title = title, focusedState = focusedState)
-            when {
-                showStatusLine -> {
-                    val tint = status.tone.color()
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        if (status.live) {
-                            LivePulseDot(color = tint)
-                        }
-                        Text(
-                            text = status.label,
-                            style = ConstellarrType.Caption.copy(
-                                color = tint,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                !subtitle.isNullOrBlank() -> {
-                    Text(
-                        text = subtitle,
-                        style = ConstellarrType.Caption.copy(
-                            color = ConstellarrColors.FaintForeground,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun PosterTitle(
     title: String,
     focusedState: State<Boolean>,
@@ -723,385 +486,6 @@ private fun PosterTitle(
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
-}
-
-@Composable
-fun TvWatchCard(
-    title: String,
-    detail: String? = null,
-    footnote: String? = null,
-    artwork: ArtworkRequest? = null,
-    kind: MediaKind = MediaKind.Movie,
-    progress: Float? = null,
-    onClick: () -> Unit,
-    onFocused: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
-) {
-    val cardShape = ShapeXl
-    val miniPosterShape = ShapeMd
-    val wasFocused = remember { BooleanArray(1) }
-
-    Surface(
-        onClick = onClick,
-        modifier = modifier
-            .width(308.dp)
-            .height(114.dp)
-            .onFocusChanged { state ->
-                val nowFocused = state.isFocused
-                if (nowFocused && !wasFocused[0]) {
-                    onFocused?.invoke()
-                }
-                wasFocused[0] = nowFocused
-            },
-        shape = ClickableSurfaceDefaults.shape(shape = cardShape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = ConstellarrColors.Card,
-            contentColor = ConstellarrColors.Foreground,
-            focusedContainerColor = ConstellarrColors.Raised,
-            focusedContentColor = ConstellarrColors.Foreground,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = FocusScale, pressedScale = 0.98f),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, ConstellarrColors.Border), shape = cardShape),
-            focusedBorder = Border(
-                border = BorderStroke(FocusBorderWidth, ConstellarrColors.Foreground),
-                shape = cardShape,
-            ),
-        ),
-        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            // Soft tinted backdrop wash drawn with painter alpha (avoids offscreen GPU saveLayer).
-            ConstellarrImage(
-                request = artwork,
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-                alpha = 0.24f,
-                crossfadeMillis = 0,
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(WatchCardScrimBrush),
-            )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = ConstellarrSpace.Md, vertical = ConstellarrSpace.Md),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(56.dp)
-                        .height(84.dp)
-                        .clip(miniPosterShape)
-                        .background(ConstellarrColors.Raised)
-                        .border(1.dp, ConstellarrColors.BorderStrong, miniPosterShape),
-                ) {
-                    ConstellarrImage(
-                        request = artwork,
-                        contentDescription = title,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop,
-                        crossfadeMillis = 0,
-                        error = { PosterFallbackCard(title = title, kind = kind, compact = true) },
-                    )
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = title,
-                        style = ConstellarrType.Section,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (!detail.isNullOrBlank()) {
-                        Text(
-                            text = detail,
-                            style = ConstellarrType.Label.copy(
-                                color = ConstellarrColors.MutedForeground,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (!footnote.isNullOrBlank()) {
-                        Text(
-                            text = footnote,
-                            style = ConstellarrType.Caption.copy(
-                                color = ConstellarrColors.FaintForeground,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(ConstellarrColors.Primary),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Play",
-                        tint = ConstellarrColors.PrimaryForeground,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-            }
-
-            if (progress != null) {
-                TvProgressBar(
-                    percent = progress,
-                    active = true,
-                    flush = true,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun TvHeroBanner(
-    eyebrow: String? = null,
-    title: String,
-    meta: String? = null,
-    summary: String? = null,
-    backdrop: ArtworkRequest? = null,
-    poster: ArtworkRequest? = null,
-    logo: ArtworkRequest? = null,
-    kind: MediaKind = MediaKind.Movie,
-    rating: Double? = null,
-    status: StatusModel? = null,
-    progress: Float? = null,
-    primaryAction: (@Composable () -> Unit)? = null,
-    secondaryAction: (@Composable () -> Unit)? = null,
-    height: Dp = 336.dp,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(height)
-            .background(ConstellarrColors.Background),
-    ) {
-        val heroArt = backdrop ?: poster
-        if (heroArt != null) {
-            ConstellarrImage(
-                request = heroArt,
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.TopCenter,
-                alpha = if (backdrop != null) 0.86f else 0.45f,
-            )
-        } else {
-            val fallbackHue = kind.hueColor()
-            val fallbackBrush = remember(fallbackHue) {
-                Brush.linearGradient(
-                    colors = listOf(
-                        fallbackHue.copy(alpha = 0.14f),
-                        ConstellarrColors.Card,
-                        ConstellarrColors.Background,
-                    ),
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(fallbackBrush),
-            )
-        }
-
-        // Combined left-to-right scrim and vertical vignette cached per layout size.
-        Spacer(
-            modifier = Modifier
-                .fillMaxSize()
-                .drawWithCache {
-                    val horizontal = Brush.horizontalGradient(
-                        0.0f to ConstellarrColors.Background.copy(alpha = 0.92f),
-                        0.48f to ConstellarrColors.Background.copy(alpha = 0.64f),
-                        0.82f to ConstellarrColors.Background.copy(alpha = 0.18f),
-                        1.0f to Color.Transparent,
-                    )
-                    val vertical = Brush.verticalGradient(
-                        0.0f to ConstellarrColors.Background.copy(alpha = 0.36f),
-                        0.30f to Color.Transparent,
-                        0.68f to ConstellarrColors.Background.copy(alpha = 0.72f),
-                        1.0f to ConstellarrColors.Background,
-                    )
-                    onDrawBehind {
-                        drawRect(brush = horizontal)
-                        drawRect(brush = vertical)
-                    }
-                },
-        )
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(
-                    horizontal = ConstellarrSpace.OverscanHorizontal,
-                    vertical = ConstellarrSpace.OverscanVertical,
-                ),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (!eyebrow.isNullOrBlank()) {
-                    TvGlassPill(highlight = true) {
-                        Text(
-                            text = eyebrow,
-                            style = ConstellarrType.Caption.copy(
-                                color = ConstellarrColors.Foreground,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            maxLines = 1,
-                        )
-                    }
-                } else {
-                    Spacer(modifier = Modifier.size(1.dp))
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-                ) {
-                    if (status != null) {
-                        TvStatusPill(status = status)
-                    }
-                    if (rating != null && rating > 0.0) {
-                        TvRatingPill(rating = rating)
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier.widthIn(max = 580.dp),
-                verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-            ) {
-                if (logo != null) {
-                    ConstellarrImage(
-                        request = logo,
-                        contentDescription = title,
-                        modifier = Modifier
-                            .width(260.dp)
-                            .height(72.dp),
-                        contentScale = ContentScale.Fit,
-                        alignment = Alignment.BottomStart,
-                        error = {
-                            Text(
-                                text = title,
-                                style = ConstellarrType.HeroTitle,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                    )
-                } else {
-                    Text(
-                        text = title,
-                        style = ConstellarrType.HeroTitle.copy(
-                            shadow = Shadow(
-                                color = Color.Black.copy(alpha = 0.65f),
-                                offset = Offset(0f, 2f),
-                                blurRadius = 10f,
-                            ),
-                        ),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                if (!meta.isNullOrBlank()) {
-                    Text(
-                        text = meta,
-                        style = ConstellarrType.Figures.copy(color = ConstellarrColors.MutedForeground),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                if (!summary.isNullOrBlank()) {
-                    Text(
-                        text = summary,
-                        style = ConstellarrType.Body.copy(
-                            color = ConstellarrColors.Foreground.copy(alpha = 0.84f),
-                        ),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                if (progress != null) {
-                    TvProgressBar(
-                        percent = progress,
-                        active = true,
-                        modifier = Modifier
-                            .widthIn(max = 320.dp)
-                            .padding(top = ConstellarrSpace.Xs),
-                    )
-                }
-
-                if (primaryAction != null || secondaryAction != null) {
-                    Row(
-                        modifier = Modifier.padding(top = ConstellarrSpace.Sm),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-                    ) {
-                        primaryAction?.invoke()
-                        secondaryAction?.invoke()
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun TvMediaRail(
-    title: String,
-    actionLabel: String? = null,
-    onActionClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
-    contentPadding: PaddingValues = PaddingValues(horizontal = ConstellarrSpace.OverscanHorizontal),
-    itemSpacing: Dp = ConstellarrSpace.Lg,
-    content: LazyListScope.() -> Unit,
-) {
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-    ) {
-        TvSectionHeader(
-            title = title,
-            actionLabel = actionLabel,
-            onActionClick = onActionClick,
-            modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
-        )
-        LazyRow(
-            contentPadding = contentPadding,
-            horizontalArrangement = Arrangement.spacedBy(itemSpacing),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = ConstellarrSpace.Xs),
-            content = content,
-        )
-    }
 }
 
 @Composable
@@ -1393,76 +777,15 @@ fun TvConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val initialFocusRequester = remember { FocusRequester() }
-    val dialogShape = RoundedCornerShape(ConstellarrRadius.Xl)
-
-    LaunchedEffect(Unit) {
-        initialFocusRequester.requestFocus()
-    }
-
-    Dialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        properties = DialogProperties(
-            dismissOnBackPress = !busy,
-            dismissOnClickOutside = !busy,
-        ),
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(min = 380.dp, max = 520.dp)
-                .clip(dialogShape)
-                .background(ConstellarrColors.Raised)
-                .border(1.dp, ConstellarrColors.BorderStrong, dialogShape)
-                .padding(ConstellarrSpace.Xl),
-            verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-        ) {
-            Text(
-                text = title,
-                style = ConstellarrType.MediaTitle,
-            )
-            Text(
-                text = message,
-                style = ConstellarrType.Body.copy(color = ConstellarrColors.MutedForeground),
-            )
-
-            if (!error.isNullOrBlank()) {
-                Text(
-                    text = error,
-                    style = ConstellarrType.Label.copy(color = ConstellarrColors.Destructive),
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = ConstellarrSpace.Sm),
-                horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TvSecondaryButton(
-                    label = cancelLabel,
-                    onClick = onDismiss,
-                    enabled = !busy,
-                    modifier = if (destructive) Modifier.focusRequester(initialFocusRequester) else Modifier,
-                )
-                if (destructive) {
-                    TvSecondaryButton(
-                        label = confirmLabel,
-                        onClick = onConfirm,
-                        busy = busy,
-                        enabled = !busy,
-                        destructive = true,
-                    )
-                } else {
-                    TvPrimaryButton(
-                        label = confirmLabel,
-                        onClick = onConfirm,
-                        busy = busy,
-                        enabled = !busy,
-                        modifier = Modifier.focusRequester(initialFocusRequester),
-                    )
-                }
-            }
-        }
-    }
+    MarqueeConfirmSheet(
+        title = title,
+        message = message,
+        confirmLabel = confirmLabel,
+        cancelLabel = cancelLabel,
+        destructive = destructive,
+        busy = busy,
+        error = error,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+    )
 }

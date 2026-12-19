@@ -27,6 +27,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -92,6 +95,7 @@ fun ConnectScreen(
     sessionManager: SessionManager,
     savedProblem: String?,
 ) {
+    val firstFieldFocus = remember { FocusRequester() }
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
@@ -321,6 +325,16 @@ fun ConnectScreen(
                 }
 
                 val currentServer = server
+                // Every step opens with focus on its first field, so the remote works straight away.
+                val stepKey = if (currentServer == null) "address" else "sign-in"
+                LaunchedEffect(stepKey) {
+                    withFrameNanos { }
+                    try {
+                        firstFieldFocus.requestFocus()
+                    } catch (_: IllegalStateException) {
+                        // This step has no field (for example "finish setup in the web app").
+                    }
+                }
                 if (currentServer == null) {
                     Column(verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Xs)) {
                         Text(
@@ -346,6 +360,9 @@ fun ConnectScreen(
                         imeAction = ImeAction.Go,
                         onImeAction = { checkServer(address) },
                         isError = addressError != null,
+                        // An empty address needs typing; a remembered one only needs Continue, so the
+                        // on-screen keyboard does not pop up for nothing.
+                        focusRequester = if (address.isBlank()) firstFieldFocus else null,
                     )
 
                     if (!addressError.isNullOrBlank()) {
@@ -361,6 +378,7 @@ fun ConnectScreen(
                         horizontalArrangement = Arrangement.End,
                     ) {
                         TvPrimaryButton(
+                            modifier = if (address.isNotBlank()) Modifier.focusRequester(firstFieldFocus) else Modifier,
                             label = "Continue",
                             busy = busy,
                             enabled = address.isNotBlank() && !busy,
@@ -442,6 +460,8 @@ fun ConnectScreen(
                                 TvFilterChip(
                                     label = option.label,
                                     selected = option == method,
+                                    // Step two opens on the chosen sign-in method, not inside a text field.
+                                    modifier = if (option == method) Modifier.focusRequester(firstFieldFocus) else Modifier,
                                     onClick = {
                                         if (option != method) {
                                             cancelActiveJob()
@@ -584,6 +604,7 @@ private fun TvOnboardingTextField(
     imeAction: ImeAction = ImeAction.Done,
     isError: Boolean = false,
     onImeAction: () -> Unit = {},
+    focusRequester: FocusRequester? = null,
 ) {
     val fieldShape = RoundedCornerShape(ConstellarrRadius.Md)
     val focusManager = LocalFocusManager.current
@@ -592,6 +613,7 @@ private fun TvOnboardingTextField(
         onValueChange = onValueChange,
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .tvDpadTextNavigation(focusManager),
         singleLine = true,
         isError = isError,
@@ -633,6 +655,7 @@ private fun TvOnboardingSecretField(
     placeholder: String? = null,
     imeAction: ImeAction = ImeAction.Go,
     onImeAction: () -> Unit = {},
+    focusRequester: FocusRequester? = null,
 ) {
     val fieldShape = RoundedCornerShape(ConstellarrRadius.Md)
     val focusManager = LocalFocusManager.current
@@ -640,6 +663,7 @@ private fun TvOnboardingSecretField(
         state = state,
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .tvDpadTextNavigation(focusManager),
         textStyle = ConstellarrType.Body,
         label = {

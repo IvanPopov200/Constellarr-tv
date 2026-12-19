@@ -1,22 +1,21 @@
 package app.constellarr.tv.feature.library
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,51 +26,94 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import app.constellarr.tv.core.api.MediaFile
+import app.constellarr.tv.core.api.JellyfinBrowseApi
+import app.constellarr.tv.core.api.JellyfinWatch
 import app.constellarr.tv.core.api.Movie
 import app.constellarr.tv.core.api.MoviesApi
 import app.constellarr.tv.core.api.Permissions
+import app.constellarr.tv.core.api.PlayStart
 import app.constellarr.tv.core.api.PlaybackTarget
 import app.constellarr.tv.core.api.ServerEvent
-import app.constellarr.tv.core.api.TitleMetadata
+import app.constellarr.tv.core.session.SessionDataStore
 import app.constellarr.tv.core.session.SessionManager
 import app.constellarr.tv.core.session.SessionState
+import app.constellarr.tv.core.session.rememberTitleArt
 import app.constellarr.tv.core.theme.ConstellarrColors
-import app.constellarr.tv.core.theme.ConstellarrRadius
 import app.constellarr.tv.core.theme.ConstellarrSpace
-import app.constellarr.tv.core.theme.ConstellarrType
+import app.constellarr.tv.core.ui.HeroArt
+import app.constellarr.tv.core.ui.Marquee
+import app.constellarr.tv.core.ui.MarqueeActionSheet
+import app.constellarr.tv.core.ui.MarqueeButton
+import app.constellarr.tv.core.ui.MarqueeHeroInfo
+import app.constellarr.tv.core.ui.MarqueeIconButton
+import app.constellarr.tv.core.ui.MarqueePosterCard
+import app.constellarr.tv.core.ui.MarqueeProgressLine
+import app.constellarr.tv.core.ui.MarqueeRow
+import app.constellarr.tv.core.ui.MarqueeToastHost
 import app.constellarr.tv.core.ui.MediaKind
+import app.constellarr.tv.core.ui.SheetAction
 import app.constellarr.tv.core.ui.StatusModel
-import app.constellarr.tv.core.ui.StatusTone
-import app.constellarr.tv.core.ui.TvCallout
 import app.constellarr.tv.core.ui.TvEmptyState
 import app.constellarr.tv.core.ui.TvErrorState
-import app.constellarr.tv.core.ui.TvGlassPill
-import app.constellarr.tv.core.ui.TvHeroBanner
 import app.constellarr.tv.core.ui.TvLoadingSkeleton
-import app.constellarr.tv.core.ui.TvPrimaryButton
-import app.constellarr.tv.core.ui.LibraryTrailer
 import app.constellarr.tv.core.ui.TvSecondaryButton
-import app.constellarr.tv.core.ui.TvStatusPill
+import app.constellarr.tv.core.ui.UNKNOWN_VALUE
+import app.constellarr.tv.core.ui.color
 import app.constellarr.tv.core.ui.formatBytes
+import app.constellarr.tv.core.ui.formatClock
+import app.constellarr.tv.core.ui.formatDate
 import app.constellarr.tv.core.ui.formatDuration
 import app.constellarr.tv.core.ui.formatFailureReason
+import app.constellarr.tv.core.ui.heroBackdropSrc
+import app.constellarr.tv.core.ui.rememberMarqueeToast
 import app.constellarr.tv.core.ui.resolveArtwork
+import app.constellarr.tv.feature.common.TitleButtonGap
+import app.constellarr.tv.feature.common.TitlePageLayout
+import app.constellarr.tv.feature.common.audioFact
+import app.constellarr.tv.feature.common.castShelf
+import app.constellarr.tv.feature.common.endsAtText
+import app.constellarr.tv.feature.common.factsShelf
+import app.constellarr.tv.feature.common.mediaFileName
+import app.constellarr.tv.feature.common.movieMeta
+import app.constellarr.tv.feature.common.rememberTrailerOpener
+import app.constellarr.tv.feature.common.shelfBackground
+import app.constellarr.tv.feature.common.specChips
+import app.constellarr.tv.feature.common.trailerKey
+import app.constellarr.tv.feature.common.videoFact
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalLayoutApi::class)
+/** Movies from the library that share the most genres with [movie], best rated first. */
+internal fun similarMovies(movie: Movie, library: List<Movie>, limit: Int = 12): List<Movie> {
+    val genres = movie.metadata.genres.toSet()
+    if (genres.isEmpty()) return emptyList()
+    return library
+        .asSequence()
+        .filter { it.id != movie.id && bestFile(it.files) != null }
+        .map { other -> other to other.metadata.genres.count { it in genres } }
+        .filter { it.second > 0 }
+        .sortedWith(
+            compareByDescending<Pair<Movie, Int>> { it.second + (it.first.metadata.rating ?: 0.0) / 20.0 },
+        )
+        .take(limit)
+        .map { it.first }
+        .toList()
+}
+
 @Composable
 fun MovieDetailScreen(
     movieId: String,
     signedIn: SessionState.SignedIn,
     sessionManager: SessionManager,
-    onPlay: (PlaybackTarget) -> Unit,
+    dataStore: SessionDataStore,
+    onPlay: (PlaybackTarget, Double?) -> Unit,
+    onOpenMovie: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     val canReadLibrary = remember(signedIn.user) {
@@ -81,13 +123,17 @@ fun MovieDetailScreen(
         signedIn.user?.permissions?.contains(Permissions.LIBRARY_WRITE) == true
     }
     val scope = rememberCoroutineScope()
+    val toast = rememberMarqueeToast()
+    val library by dataStore.library.collectAsState()
+    val watchState by dataStore.watch.collectAsState()
 
     var movie by remember(movieId, signedIn.connection) { mutableStateOf<Movie?>(null) }
     var livePercents by remember(movieId, signedIn.connection) { mutableStateOf<Map<String, Double>>(emptyMap()) }
     var loading by remember(movieId, signedIn.connection) { mutableStateOf(true) }
     var loadError by remember(movieId, signedIn.connection) { mutableStateOf<String?>(null) }
-
+    var watch by remember(movieId, signedIn.connection) { mutableStateOf<JellyfinWatch?>(null) }
     var choosing by remember(movieId, signedIn.connection) { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
 
     suspend fun loadMovie(silent: Boolean) {
         if (!canReadLibrary) return
@@ -110,6 +156,19 @@ fun MovieDetailScreen(
     LaunchedEffect(movieId, signedIn.connection, signedIn.user, canReadLibrary) {
         if (signedIn.user != null && canReadLibrary) {
             loadMovie(silent = false)
+            dataStore.ensureLibraryLoaded()
+        }
+    }
+
+    val playable = movie?.let { bestFile(it.files) } != null
+    LaunchedEffect(movieId, signedIn.connection, playable) {
+        if (!playable) return@LaunchedEffect
+        watch = try {
+            JellyfinBrowseApi.itemWatch(signedIn.api, PlaybackTarget.Movie(movieId))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -147,13 +206,13 @@ fun MovieDetailScreen(
         }
     }
 
+    val stateModifier = Modifier
+        .fillMaxSize()
+        .background(ConstellarrColors.Background)
+        .padding(horizontal = Marquee.Edge, vertical = ConstellarrSpace.OverscanVertical + 16.dp)
+
     if (signedIn.user == null) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(ConstellarrColors.Background)
-                .padding(horizontal = ConstellarrSpace.OverscanHorizontal, vertical = ConstellarrSpace.OverscanVertical),
-        ) {
+        Box(modifier = stateModifier) {
             if (signedIn.unreachable) {
                 TvErrorState(
                     title = "Server unreachable",
@@ -168,12 +227,7 @@ fun MovieDetailScreen(
     }
 
     if (!canReadLibrary) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(ConstellarrColors.Background)
-                .padding(horizontal = ConstellarrSpace.OverscanHorizontal, vertical = ConstellarrSpace.OverscanVertical),
-        ) {
+        Box(modifier = stateModifier) {
             TvEmptyState(
                 title = "Library access denied",
                 message = "Your account does not have permission to view this movie.",
@@ -186,142 +240,225 @@ fun MovieDetailScreen(
 
     val currentMovie = movie
     if (loading && currentMovie == null) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(ConstellarrColors.Background),
-        ) {
-            TvLoadingSkeleton(showHero = true, railCount = 1)
-        }
+        Box(modifier = stateModifier) { TvLoadingSkeleton(showHero = true, railCount = 1) }
         return
     }
 
     if (currentMovie == null) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(ConstellarrColors.Background)
-                .padding(horizontal = ConstellarrSpace.OverscanHorizontal, vertical = ConstellarrSpace.OverscanVertical),
-        ) {
+        Box(modifier = stateModifier) {
             Column(verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Lg)) {
                 TvErrorState(
                     title = "Could not load movie",
                     message = loadError ?: "This movie could not be found.",
                     onRetry = { scope.launch { loadMovie(silent = false) } },
                 )
-                TvSecondaryButton(
-                    label = "Back",
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    onClick = onBack,
-                )
+                TvSecondaryButton(label = "Back", icon = Icons.AutoMirrored.Rounded.ArrowBack, onClick = onBack)
             }
         }
         return
     }
 
     val title = currentMovie.metadata.title.ifBlank { "Untitled" }
-    val playableFile = remember(currentMovie.files) { bestFile(currentMovie.files) }
+    val file = remember(currentMovie.files) { bestFile(currentMovie.files) }
+    val fileName = mediaFileName(file)
     val livePercent = currentMovie.jobId?.let { livePercents[it] } ?: currentMovie.progress
-    val isFailed = movieState(currentMovie) == TitleState.Failed
+    val state = movieState(currentMovie)
     val failureReason = remember(currentMovie.error) { formatFailureReason(currentMovie.error) }
-    val status = if (isFailed && failureReason.isNotBlank()) {
+    val status: StatusModel = if (state == TitleState.Failed && failureReason.isNotBlank()) {
         StatusModel.failed()
     } else {
         movieStatus(currentMovie, livePercent)
     }
+    val effectiveWatch = watch ?: watchState.index?.lookup(currentMovie.metadata.imdbId)
+    val resumeAt = effectiveWatch?.takeIf { it.inProgress && file != null }?.positionSeconds
+    val runtimeSeconds = effectiveWatch?.runtimeSeconds?.takeIf { it > 0 } ?: (currentMovie.metadata.runtime * 60.0)
     val serverUrl = signedIn.connection.serverUrl
     val token = signedIn.connection.token
 
-    val heroMeta = listOfNotNull(
-        currentMovie.metadata.year.takeIf { it > 0 }?.toString(),
-        currentMovie.metadata.runtime.takeIf { it > 0 }?.let { formatDuration(it * 60.0) },
-        currentMovie.metadata.certification.takeIf { it.isNotBlank() },
-        playableFile?.quality?.takeIf { it.isNotBlank() },
-    ).joinToString(" · ")
+    val view by rememberTitleArt(signedIn.api, "movie", currentMovie.metadata.imdbId)
+    val art = HeroArt(
+        backdrop = resolveArtwork(serverUrl, token, heroBackdropSrc(view?.backdrop), 1280),
+        poster = resolveArtwork(serverUrl, token, currentMovie.metadata.poster, 400),
+    )
+    val logo = view?.logo?.takeIf { it.isNotBlank() }?.let { resolveArtwork(serverUrl, token, it, 560) }
+    val trailer = view?.let { trailerKey(it.trailers) }
+    val openTrailer = rememberTrailerOpener { toast.show(it) }
+    val similar = remember(currentMovie, library.movies) { similarMovies(currentMovie, library.movies) }
+    val firstButton = remember { FocusRequester() }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ConstellarrColors.Background),
-        contentPadding = PaddingValues(bottom = ConstellarrSpace.Xxl),
-        verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Xl),
-    ) {
-        item(key = "movie-hero") {
-            TvHeroBanner(
-                eyebrow = currentMovie.collection.ifBlank { "Movie" },
-                title = title,
-                meta = heroMeta.takeIf { it.isNotBlank() },
-                summary = null,
-                poster = resolveArtwork(serverUrl, token, currentMovie.metadata.poster, 768),
-                kind = MediaKind.Movie,
-                rating = currentMovie.metadata.rating?.takeIf { it > 0.0 },
-                status = status,
-                progress = if (currentMovie.status == "downloading") livePercent?.toFloat() else null,
-                primaryAction = {
-                    when {
-                        playableFile != null -> TvPrimaryButton(
-                            label = "Play",
-                            icon = Icons.Rounded.PlayArrow,
-                            onClick = { onPlay(PlaybackTarget.Movie(currentMovie.id)) },
-                        )
+    LaunchedEffect(currentMovie.id) {
+        withFrameNanos { }
+        try {
+            firstButton.requestFocus()
+        } catch (_: IllegalStateException) {
+            // The page changed before focus could land.
+        }
+    }
 
-                        canWriteLibrary -> TvPrimaryButton(
-                            label = if (isFailed) "Choose another release" else "Choose release",
-                            icon = Icons.Rounded.Search,
-                            onClick = { choosing = true },
-                        )
+    Box(modifier = Modifier.fillMaxSize()) {
+        TitlePageLayout(
+            art = art,
+            heroHeight = 445.dp,
+            hero = {
+                MarqueeHeroInfo(
+                    title = title,
+                    logo = logo,
+                    meta = movieMeta(currentMovie),
+                    rating = currentMovie.metadata.rating?.takeIf { it > 0.0 },
+                    chips = specChips(fileName, file?.quality),
+                    synopsis = currentMovie.metadata.plot.ifBlank { view?.card?.overview.orEmpty() }.takeIf { it.isNotBlank() },
+                    synopsisLines = 4,
+                    logoMaxHeight = 95.dp,
+                    context = when {
+                        file == null || state == TitleState.Failed -> ({
+                            Text(
+                                text = if (state == TitleState.Failed && failureReason.isNotBlank()) "Download failed · $failureReason" else status.label,
+                                style = Marquee.ContextText.copy(color = status.tone.color()),
+                                maxLines = 2,
+                            )
+                        })
+                        resumeAt != null && runtimeSeconds > 0 -> ({
+                            val remaining = (runtimeSeconds - resumeAt).coerceAtLeast(0.0)
+                            MarqueeProgressLine(
+                                fraction = (resumeAt / runtimeSeconds).toFloat(),
+                                label = "${formatClock(resumeAt)} of ${formatDuration(runtimeSeconds)} · ${formatDuration(remaining)} left · ${endsAtText(remaining)}",
+                            )
+                        })
+                        effectiveWatch?.played == true -> ({
+                            Text("Watched", style = Marquee.ContextText.copy(color = Marquee.Meta, fontWeight = FontWeight.Medium))
+                        })
+                        else -> null
+                    },
+                    actions = {
+                        Row(horizontalArrangement = TitleButtonGap) {
+                            when {
+                                file != null && resumeAt != null -> {
+                                    MarqueeButton(
+                                        label = "Resume ${formatClock(resumeAt)}",
+                                        icon = Icons.Rounded.PlayArrow,
+                                        onClick = { onPlay(PlaybackTarget.Movie(currentMovie.id), resumeAt) },
+                                        modifier = Modifier.focusRequester(firstButton),
+                                    )
+                                    MarqueeButton(
+                                        label = "Start over",
+                                        icon = Icons.Rounded.Replay,
+                                        onClick = { onPlay(PlaybackTarget.Movie(currentMovie.id), PlayStart.BEGINNING) },
+                                    )
+                                }
+                                file != null -> MarqueeButton(
+                                    label = "Play",
+                                    icon = Icons.Rounded.PlayArrow,
+                                    onClick = {
+                                        // Without Jellyfin's resume point, the player asks if there is one.
+                                        onPlay(PlaybackTarget.Movie(currentMovie.id), if (effectiveWatch != null) PlayStart.BEGINNING else PlayStart.ASK)
+                                    },
+                                    modifier = Modifier.focusRequester(firstButton),
+                                )
+                                canWriteLibrary -> MarqueeButton(
+                                    label = if (state == TitleState.Failed) "Choose another release" else "Choose release",
+                                    icon = Icons.Rounded.Search,
+                                    onClick = { choosing = true },
+                                    modifier = Modifier.focusRequester(firstButton),
+                                )
+                            }
+                            if (trailer != null) {
+                                MarqueeButton(
+                                    label = "Trailer",
+                                    icon = Icons.Rounded.Movie,
+                                    onClick = { openTrailer(trailer) },
+                                    modifier = if (file == null && !canWriteLibrary) Modifier.focusRequester(firstButton) else Modifier,
+                                )
+                            }
+                            MarqueeIconButton(
+                                icon = Icons.Rounded.MoreHoriz,
+                                contentDescription = "More",
+                                onClick = { menuOpen = true },
+                                modifier = if (file == null && !canWriteLibrary && trailer == null) Modifier.focusRequester(firstButton) else Modifier,
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .padding(start = Marquee.Edge, top = if (resumeAt != null) 108.dp else 128.dp)
+                        .width(500.dp),
+                )
+            },
+            shelves = {
+                castShelf(view?.people.orEmpty(), serverUrl, token)
+                if (similar.isNotEmpty()) {
+                    item(key = "shelf-similar", contentType = "posters") {
+                        MarqueeRow(title = "More like this", gap = 12.dp, modifier = Modifier.shelfBackground()) {
+                            items(similar, key = { "similar:${it.id}" }, contentType = { "poster" }) { other ->
+                                MarqueePosterCard(
+                                    title = other.metadata.title,
+                                    poster = resolveArtwork(serverUrl, token, other.metadata.poster, 240),
+                                    kind = MediaKind.Movie,
+                                    watched = watchState.index?.lookup(other.metadata.imdbId)?.played == true,
+                                    onClick = { onOpenMovie(other.id) },
+                                )
+                            }
+                        }
                     }
-                },
-                secondaryAction = {
-                    Row(horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm)) {
-                        TvSecondaryButton("Back", onBack, icon = Icons.AutoMirrored.Rounded.ArrowBack)
-                        LibraryTrailer(signedIn.api, "movie", currentMovie.metadata.imdbId)
-                    }
-                },
-            )
-        }
+                }
+                if (file != null) {
+                    factsShelf(
+                        listOf(
+                            "Video" to videoFact(fileName),
+                            "Audio" to audioFact(fileName),
+                            "File" to listOfNotNull(
+                                file.quality.takeIf { it.isNotBlank() },
+                                file.size.takeIf { it > 0L }?.let(::formatBytes),
+                            ).joinToString(" · "),
+                            "Added" to (file.importedAt.takeIf { it.isNotBlank() } ?: currentMovie.addedAt).let { formatDate(it) }.takeIf { it != UNKNOWN_VALUE }.orEmpty(),
+                            "Studio" to view?.studio.orEmpty(),
+                        ),
+                    )
+                }
+            },
+        )
+        MarqueeToastHost(toast)
+    }
 
-        if (canWriteLibrary && playableFile != null) {
-            item {
-                TvSecondaryButton(
-                    label = if (isFailed) "Choose another release" else "Choose release",
-                    icon = Icons.Rounded.Search,
-                    onClick = { choosing = true },
-                    modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
+    if (menuOpen) {
+        val actions = buildList {
+            if (file != null && resumeAt == null) {
+                add(SheetAction("Play from beginning", { onPlay(PlaybackTarget.Movie(currentMovie.id), PlayStart.BEGINNING) }, icon = Icons.Rounded.Replay))
+            }
+            if (file != null && effectiveWatch?.played != true) {
+                add(
+                    SheetAction("Mark as watched", icon = Icons.Rounded.Check, onClick = {
+                        scope.launch {
+                            try {
+                                val itemId = JellyfinBrowseApi.itemIdFor(signedIn.api, PlaybackTarget.Movie(currentMovie.id))
+                                JellyfinBrowseApi.markWatched(signedIn.api, itemId)
+                                watch = JellyfinBrowseApi.itemWatch(signedIn.api, PlaybackTarget.Movie(currentMovie.id))
+                                toast.show("Marked $title as watched.")
+                                dataStore.refreshAfterPlayback()
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                toast.show("Could not mark as watched. ${describeApiError(e)}")
+                            }
+                        }
+                    }),
+                )
+            }
+            if (canWriteLibrary) {
+                add(
+                    SheetAction(
+                        if (state == TitleState.Failed) "Choose another release" else "Choose release",
+                        { choosing = true },
+                        icon = Icons.Rounded.Search,
+                        admin = true,
+                    ),
                 )
             }
         }
-
-        if (failureReason.isNotBlank()) {
-            item(key = "movie-error-callout") {
-                TvCallout(
-                    title = if (isFailed) "Download failed" else "Last error",
-                    message = failureReason,
-                    tone = StatusTone.Destructive,
-                    actionLabel = if (canWriteLibrary) {
-                        if (isFailed) "Choose another release" else "Choose release"
-                    } else null,
-                    onAction = if (canWriteLibrary) ({ choosing = true }) else null,
-                    modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
-                )
-            }
-        }
-
-        item(key = "movie-overview-meta") {
-            MetadataDetailBlock(
-                metadata = currentMovie.metadata,
-                modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
-            )
-        }
-
-        if (currentMovie.files.isNotEmpty()) {
-            item(key = "movie-files") {
-                MovieFilesBlock(
-                    files = currentMovie.files,
-                    modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
-                )
-            }
-        }
+        MarqueeActionSheet(
+            title = title,
+            subtitle = listOfNotNull(currentMovie.metadata.year.takeIf { it > 0 }?.toString(), file?.quality?.takeIf { it.isNotBlank() }).joinToString(" · ").ifBlank { null },
+            actions = actions.ifEmpty { listOf(SheetAction("Nothing else to do here", {}, enabled = false)) },
+            onDismiss = { menuOpen = false },
+        )
     }
 
     if (choosing && canWriteLibrary) {
@@ -333,171 +470,5 @@ fun MovieDetailScreen(
             onGrabbed = { scope.launch { loadMovie(silent = true) } },
             close = { choosing = false },
         )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun MetadataDetailBlock(
-    metadata: TitleMetadata,
-    modifier: Modifier = Modifier,
-) {
-    val hasPlot = metadata.plot.isNotBlank()
-    val hasGenres = metadata.genres.isNotEmpty()
-    val hasDirectors = metadata.directors.isNotEmpty()
-    val hasCast = metadata.cast.isNotEmpty()
-    val hasRatings = metadata.ratings.isNotEmpty()
-    if (!hasPlot && !hasGenres && !hasDirectors && !hasCast && !hasRatings) return
-
-    val cardShape = RoundedCornerShape(ConstellarrRadius.Xl)
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(ConstellarrColors.Card)
-            .border(1.dp, ConstellarrColors.Border, cardShape)
-            .padding(ConstellarrSpace.Xl),
-        verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-    ) {
-        Text(
-            text = if (hasPlot) "Overview" else "Details",
-            style = ConstellarrType.Heading,
-        )
-        if (hasPlot) {
-            Text(
-                text = metadata.plot,
-                style = ConstellarrType.Body.copy(color = ConstellarrColors.Foreground.copy(alpha = 0.88f)),
-            )
-        }
-
-        if (hasGenres) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-                verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-            ) {
-                metadata.genres.forEach { genre ->
-                    TvGlassPill {
-                        Text(
-                            text = genre,
-                            style = ConstellarrType.Caption.copy(color = ConstellarrColors.Foreground),
-                        )
-                    }
-                }
-            }
-        }
-
-        if (hasDirectors) {
-            MetadataFactLine(
-                label = if (metadata.directors.size == 1) "Director" else "Directors",
-                value = metadata.directors.joinToString(", "),
-            )
-        }
-
-        if (hasCast) {
-            MetadataFactLine(
-                label = "Cast",
-                value = metadata.cast.take(8).joinToString(", "),
-            )
-        }
-
-        if (hasRatings) {
-            MetadataFactLine(
-                label = "Ratings",
-                value = metadata.ratings.joinToString(" · ") { "${it.source}: ${it.value}" },
-            )
-        }
-    }
-}
-
-@Composable
-private fun MetadataFactLine(
-    label: String,
-    value: String,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-        verticalAlignment = Alignment.Top,
-    ) {
-        Text(
-            text = label,
-            style = ConstellarrType.Label.copy(
-                color = ConstellarrColors.MutedForeground,
-                fontWeight = FontWeight.SemiBold,
-            ),
-            modifier = Modifier.padding(top = 1.dp),
-        )
-        Text(
-            text = value,
-            style = ConstellarrType.Body.copy(color = ConstellarrColors.Foreground.copy(alpha = 0.9f)),
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-@Composable
-private fun MovieFilesBlock(
-    files: List<MediaFile>,
-    modifier: Modifier = Modifier,
-) {
-    val cardShape = RoundedCornerShape(ConstellarrRadius.Xl)
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(cardShape)
-            .background(ConstellarrColors.Card)
-            .border(1.dp, ConstellarrColors.Border, cardShape)
-            .padding(ConstellarrSpace.Xl),
-        verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-    ) {
-        Text(
-            text = if (files.size == 1) "File" else "Files (${files.size})",
-            style = ConstellarrType.Heading,
-        )
-        files.forEach { file ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(ConstellarrRadius.Md))
-                    .background(ConstellarrColors.Inset)
-                    .border(1.dp, ConstellarrColors.Border, RoundedCornerShape(ConstellarrRadius.Md))
-                    .padding(horizontal = ConstellarrSpace.Lg, vertical = ConstellarrSpace.Md),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = fileName(file.path),
-                        style = ConstellarrType.Label.copy(fontWeight = FontWeight.SemiBold),
-                    )
-                    val facts = listOfNotNull(
-                        file.quality.takeIf { it.isNotBlank() },
-                        file.size.takeIf { it > 0L }?.let(::formatBytes),
-                    ).joinToString(" · ")
-                    if (facts.isNotBlank()) {
-                        Text(
-                            text = facts,
-                            style = ConstellarrType.Figures,
-                        )
-                    }
-                }
-                if (file.missing) {
-                    TvStatusPill(status = StatusModel.failed("Missing on disk"))
-                } else if (file.quality.isNotBlank()) {
-                    TvGlassPill(highlight = true) {
-                        Text(
-                            text = file.quality,
-                            style = ConstellarrType.Caption.copy(
-                                color = ConstellarrColors.Foreground,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                        )
-                    }
-                }
-            }
-        }
     }
 }

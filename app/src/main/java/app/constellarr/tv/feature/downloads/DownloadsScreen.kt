@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -60,11 +62,14 @@ import app.constellarr.tv.core.theme.ConstellarrType
 import app.constellarr.tv.core.ui.ConstellarrImage
 import app.constellarr.tv.core.ui.MediaKind
 import app.constellarr.tv.core.ui.PosterFallbackCard
+import app.constellarr.tv.core.ui.ProvideTvVerticalBringIntoViewSpec
 import app.constellarr.tv.core.ui.StatusTone
 import app.constellarr.tv.core.ui.TvCallout
 import app.constellarr.tv.core.ui.TvEmptyState
 import app.constellarr.tv.core.ui.TvErrorState
-import app.constellarr.tv.core.ui.TvFilterChip
+import app.constellarr.tv.core.ui.Marquee
+import app.constellarr.tv.core.ui.MarqueeTab
+import app.constellarr.tv.core.ui.TvFocusRow
 import app.constellarr.tv.core.ui.TvPrimaryButton
 import app.constellarr.tv.core.ui.TvProgressBar
 import app.constellarr.tv.core.ui.TvSecondaryButton
@@ -159,23 +164,26 @@ fun DownloadsScreen(
         return
     }
 
+    val listState = rememberLazyListState()
+    val pinnedTopKeys = remember { setOf<Any>("header", "status-banner", "tabs") }
+
+    ProvideTvVerticalBringIntoViewSpec(
+        listState = listState,
+        pinnedTopKeys = pinnedTopKeys,
+    ) {
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(ConstellarrColors.Background),
         contentPadding = PaddingValues(
-            horizontal = ConstellarrSpace.OverscanHorizontal,
-            vertical = ConstellarrSpace.OverscanVertical,
+            start = Marquee.Edge,
+            end = Marquee.Edge,
+            top = 8.dp,
+            bottom = ConstellarrSpace.OverscanVertical,
         ),
         verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Lg),
     ) {
-        item(key = "header") {
-            Text(
-                text = "Downloads",
-                style = ConstellarrType.PageTitle,
-            )
-        }
-
         if (loading) {
             item(key = "loading", contentType = "loading") {
                 TvSkeletonRows(rowCount = 5)
@@ -227,23 +235,27 @@ fun DownloadsScreen(
                     effectivePaused = effective?.paused == true,
                     totalSpeed = totalSpeed,
                     activeCount = queue.active.size,
+                    pausedCount = queue.active.count { it.status.label.startsWith("Paused") },
                     storage = storage,
                 )
             }
 
             item(key = "tabs") {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
+                TvFocusRow(
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TvFilterChip(
+                    modifier = Modifier.padding(start = 0.dp).offset(x = (-12).dp),
+                ) { firstTabFocus ->
+                    MarqueeTab(
                         label = "Queue",
                         selected = selectedTab == DownloadsTab.Queue,
                         count = queue.active.size + queue.attention.size,
                         onClick = { selectedTab = DownloadsTab.Queue },
+                        modifier = Modifier.focusRequester(firstTabFocus),
                     )
-                    TvFilterChip(
-                        label = "Finished",
+                    // Finished includes cancelled and failed transfers, so it is a history, not a success list.
+                    MarqueeTab(
+                        label = "History",
                         selected = selectedTab == DownloadsTab.Finished,
                         count = queue.finished.size,
                         onClick = { selectedTab = DownloadsTab.Finished },
@@ -296,8 +308,8 @@ fun DownloadsScreen(
                 if (queue.finished.isEmpty()) {
                     item(key = "finished-empty") {
                         TvEmptyState(
-                            title = "Nothing finished yet",
-                            message = "Completed and cancelled transfers appear here.",
+                            title = "No history yet",
+                            message = "Completed, failed and cancelled transfers appear here.",
                         )
                     }
                 } else {
@@ -321,6 +333,7 @@ fun DownloadsScreen(
                 }
             }
         }
+    }
     }
 
     val activeDialogTransfer = selectedTransfer
@@ -373,16 +386,22 @@ private fun DownloadsStatusBanner(
     totalSpeed: Long,
     activeCount: Int,
     storage: DownloadStorage?,
+    pausedCount: Int = 0,
 ) {
     val shape = RoundedCornerShape(ConstellarrRadius.Xl)
     val paused = configPaused || effectivePaused
+    // The headline names what the queue is doing; "Idle" never sits next to a transfer.
+    val allPaused = activeCount > 0 && pausedCount == activeCount
     val headline = when {
-        paused -> "Paused"
+        paused || allPaused -> "Paused"
         totalSpeed > 0L -> formatSpeed(totalSpeed.toDouble())
+        activeCount > 0 -> "Waiting for data"
         else -> "Idle"
     }
     val detail = when {
         paused -> "Resume transfers in the main Constellarr app."
+        allPaused -> "${if (activeCount == 1) "1 transfer is" else "$activeCount transfers are"} paused. Resume in the main Constellarr app."
+        activeCount > 0 && pausedCount > 0 -> "$activeCount in the queue · $pausedCount paused"
         activeCount > 0 -> "$activeCount active ${if (activeCount == 1) "transfer" else "transfers"}"
         else -> "Nothing is moving right now"
     }

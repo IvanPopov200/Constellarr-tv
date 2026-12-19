@@ -28,15 +28,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.ui.unit.sp
+import app.constellarr.tv.core.ui.MarqueeButton
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
@@ -62,6 +68,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,6 +104,7 @@ import app.constellarr.tv.core.api.ApiError
 import app.constellarr.tv.core.api.PlayMethod
 import app.constellarr.tv.core.api.PlaybackApi
 import app.constellarr.tv.core.api.PlaybackPlan
+import app.constellarr.tv.core.api.PlayStart
 import app.constellarr.tv.core.api.PlaybackTarget
 import app.constellarr.tv.core.api.TvApi
 import app.constellarr.tv.core.api.isConversionRequired
@@ -168,6 +176,7 @@ fun PlayerScreen(
     audioPassthrough: Boolean,
     onPlayNextEpisode: (String, String) -> Unit,
     onClose: () -> Unit,
+    initialStartSeconds: Double? = null,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -185,7 +194,12 @@ fun PlayerScreen(
     }
 
     var qualityBitrate by remember(target) { mutableStateOf<Long?>(null) }
-    var startPosition by remember(target) { mutableStateOf<Double?>(null) }
+    var conversionReason by remember(target) { mutableStateOf<String?>(null) }
+    var infoVisible by remember(target) { mutableStateOf(false) }
+    // An explicit start (Resume or Start over chosen on a title page) skips the resume prompt.
+    var startPosition by remember(target) { mutableStateOf(initialStartSeconds?.takeIf { it >= 0.0 }) }
+    // "Resume" from Continue watching continues at Jellyfin's resume point without a second prompt.
+    val autoResume = initialStartSeconds == PlayStart.RESUME
     var reloadNonce by remember(target) { mutableIntStateOf(0) }
 
     var loading by remember(target) { mutableStateOf(true) }
@@ -316,6 +330,7 @@ fun PlayerScreen(
                     primaryLabel = if (needsConversion) "Play converted stream (8 Mbps)" else "Try again",
                     onPrimary = {
                         if (needsConversion) {
+                            conversionReason = "Disc folder"
                             qualityBitrate = CONVERTED_FALLBACK_BITRATE
                         } else {
                             reloadNonce++
@@ -335,14 +350,20 @@ fun PlayerScreen(
                     message = notice.message,
                     busy = false,
                     primaryLabel = "Play converted stream (8 Mbps)",
-                    onPrimary = { qualityBitrate = CONVERTED_FALLBACK_BITRATE },
+                    onPrimary = {
+                        conversionReason = when (currentProblem) {
+                            VideoProblem.NoHardwareDecoder -> "No hardware decoder"
+                            VideoProblem.DolbyVisionOnly -> "Dolby Vision only"
+                        }
+                        qualityBitrate = CONVERTED_FALLBACK_BITRATE
+                    },
                     secondaryLabel = "Play the original anyway",
                     onSecondary = { playOriginalAnyway = true },
                     onClose = onClose,
                 )
             }
 
-            currentPlan != null && startPosition == null && resumeSeconds > 0.0 -> {
+            currentPlan != null && startPosition == null && !autoResume && resumeSeconds > 0.0 -> {
                 BackHandler(onBack = onClose)
                 PlayerNoticeScreen(
                     title = currentPlan.title.ifBlank { "Resume playback" },
@@ -377,11 +398,15 @@ fun PlayerScreen(
                         target = target,
                         plan = currentPlan,
                         signedIn = signedIn,
-                        startPosition = startPosition ?: 0.0,
+                        startPosition = startPosition ?: if (autoResume) resumeSeconds else 0.0,
                         qualityBitrate = qualityBitrate,
                         audioPassthrough = audioPassthrough,
-                        onQualityChange = { nextQuality, position ->
+                        infoVisible = infoVisible,
+                        onInfoChange = { infoVisible = it },
+                        conversionReason = conversionReason,
+                        onQualityChange = { nextQuality, position, reason ->
                             startPosition = position
+                            conversionReason = reason
                             qualityBitrate = nextQuality
                         },
                         onRetry = { position ->
@@ -418,7 +443,10 @@ private fun ActivePlaybackView(
     startPosition: Double,
     qualityBitrate: Long?,
     audioPassthrough: Boolean,
-    onQualityChange: (Long?, Double) -> Unit,
+    infoVisible: Boolean,
+    onInfoChange: (Boolean) -> Unit,
+    conversionReason: String?,
+    onQualityChange: (Long?, Double, String?) -> Unit,
     onRetry: (Double) -> Unit,
     onPlayNextEpisode: (String, String) -> Unit,
     onClose: () -> Unit,
@@ -451,6 +479,14 @@ private fun ActivePlaybackView(
     var duration by remember { mutableStateOf(plan.durationSeconds) }
     var tracks by remember { mutableStateOf(PlayerTracks()) }
     var started by remember { mutableStateOf(false) }
+
+    // The viewer's earlier audio and subtitle choices, applied as libVLC reports its tracks. Once the
+    // viewer picks a track here, that pick stands for the rest of this playback.
+    val trackMemory = remember(context) { TrackMemoryStore.get(context) }
+    val seriesId = (target as? PlaybackTarget.Episode)?.seriesId
+    val described = remember(tracks, plan) { describeTracks(tracks, plan.audioStreams, plan.subtitleStreams) }
+    var audioPicked by remember { mutableStateOf(false) }
+    var subtitlePicked by remember { mutableStateOf(false) }
     var waiting by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
 
@@ -471,6 +507,11 @@ private fun ActivePlaybackView(
     fun wakeOverlay() {
         controlsVisible = true
         interactionTick++
+    }
+
+    fun toggleInfo() {
+        onInfoChange(!infoVisible)
+        if (!infoVisible) controlsVisible = false
     }
 
     fun seekBy(deltaSeconds: Double) {
@@ -591,8 +632,29 @@ private fun ActivePlaybackView(
     BackHandler(enabled = !failed) {
         when {
             openDrawer != null -> openDrawer = null
+            infoVisible -> onInfoChange(false)
             controlsVisible -> controlsVisible = false
             else -> latestOnClose()
+        }
+    }
+
+    LaunchedEffect(described, engineHandle, audioPicked, subtitlePicked) {
+        val handle = engineHandle ?: return@LaunchedEffect
+        if (audioPicked && subtitlePicked) return@LaunchedEffect
+        if (described.audio.isEmpty() && described.subtitles.isEmpty()) return@LaunchedEffect
+        val selection = chooseTracks(described, trackMemory.current(), seriesId)
+        if (!audioPicked) {
+            selection.audioId?.let { id ->
+                if (described.selectedAudio?.track?.id != id) handle.selectAudioTrack(id)
+            }
+        }
+        if (!subtitlePicked) {
+            val subtitleId = selection.subtitleId
+            when {
+                selection.subtitlesOff -> handle.selectSubtitleTrack(null)
+                subtitleId != null && described.selectedSubtitle?.track?.id != subtitleId ->
+                    handle.selectSubtitleTrack(subtitleId)
+            }
         }
     }
 
@@ -612,10 +674,17 @@ private fun ActivePlaybackView(
             .focusRequester(canvasFocusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
+                // Back goes through the BackHandler only. Handling the key here as well made one press
+                // close the player and then act again on the screen underneath.
+                if (keyEvent.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_BACK) return@onPreviewKeyEvent false
                 if (failed || keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val code = keyEvent.nativeKeyEvent.keyCode
 
                 when (code) {
+                    KeyEvent.KEYCODE_INFO -> {
+                        if (openDrawer == null && keyEvent.nativeKeyEvent.repeatCount == 0) toggleInfo()
+                        return@onPreviewKeyEvent true
+                    }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                         setPausedState(!paused)
                         return@onPreviewKeyEvent true
@@ -634,14 +703,6 @@ private fun ActivePlaybackView(
                     }
                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                         seekBy(SEEK_STEP_SECONDS)
-                        return@onPreviewKeyEvent true
-                    }
-                    KeyEvent.KEYCODE_BACK -> {
-                        when {
-                            openDrawer != null -> openDrawer = null
-                            controlsVisible -> controlsVisible = false
-                            else -> latestOnClose()
-                        }
                         return@onPreviewKeyEvent true
                     }
                 }
@@ -751,11 +812,10 @@ private fun ActivePlaybackView(
                 paused = paused,
                 positionProvider = { positionState.doubleValue },
                 duration = duration,
-                tracks = tracks,
+                tracks = described.forDisplay,
                 qualityBitrate = qualityBitrate,
                 playPauseFocusRequester = playPauseFocusRequester,
                 onSeekBarFocusChanged = { seekBarFocused = it },
-                onClose = onClose,
                 onOpenAudio = {
                     wakeOverlay()
                     openDrawer = DrawerPanel.Audio
@@ -768,9 +828,27 @@ private fun ActivePlaybackView(
                     wakeOverlay()
                     openDrawer = DrawerPanel.Quality
                 },
-                onRewind = { seekBy(-SEEK_STEP_SECONDS) },
+                infoVisible = infoVisible,
+                onToggleInfo = ::toggleInfo,
                 onTogglePlayPause = { setPausedState(!paused) },
-                onFastForward = { seekBy(SEEK_STEP_SECONDS) },
+            )
+        }
+
+        if (infoVisible && !failed && openDrawer == null) {
+            PlaybackInfo(
+                original = plan.originalVideo,
+                engine = engineHandle,
+                qualityBitrate = qualityBitrate,
+                conversionReason = conversionReason,
+                passthrough = audioPassthrough,
+                paused = paused,
+                waiting = waiting,
+                compact = controlsVisible,
+                modifier = Modifier.align(if (showUpNext) Alignment.TopStart else Alignment.TopEnd).padding(
+                    top = ConstellarrSpace.OverscanVertical,
+                    start = ConstellarrSpace.OverscanHorizontal,
+                    end = ConstellarrSpace.OverscanHorizontal,
+                ),
             )
         }
 
@@ -784,7 +862,7 @@ private fun ActivePlaybackView(
                     .align(Alignment.BottomEnd)
                     .padding(
                         end = ConstellarrSpace.OverscanHorizontal,
-                        bottom = if (controlsVisible) 118.dp else ConstellarrSpace.OverscanVertical,
+                        bottom = if (controlsVisible) 150.dp else ConstellarrSpace.OverscanVertical,
                     ),
             )
         }
@@ -793,10 +871,16 @@ private fun ActivePlaybackView(
         if (drawer != null && !failed) {
             PlayerSideDrawer(
                 panel = drawer,
-                tracks = tracks,
+                tracks = described.forDisplay,
                 qualityBitrate = qualityBitrate,
                 onSelectAudio = { trackId ->
                     engineHandle?.selectAudioTrack(trackId)
+                    audioPicked = true
+                    described.audio.firstOrNull { it.track.id == trackId }?.let { picked ->
+                        trackMemory.update {
+                            it.withAudioChoice(seriesId, picked.traits.toChoice(), System.currentTimeMillis())
+                        }
+                    }
                     openDrawer = null
                     wakeOverlay()
                 },
@@ -807,13 +891,26 @@ private fun ActivePlaybackView(
                 },
                 onSelectSubtitle = { trackId ->
                     engineHandle?.selectSubtitleTrack(trackId)
+                    subtitlePicked = true
+                    val choice = if (trackId == null) {
+                        SubtitleChoice(off = true)
+                    } else {
+                        described.subtitles.firstOrNull { it.track.id == trackId }
+                            ?.let { SubtitleChoice(track = it.traits.toChoice()) }
+                    }
+                    if (choice != null) {
+                        val audioLanguage = described.selectedAudio?.traits?.language
+                        trackMemory.update {
+                            it.withSubtitleChoice(seriesId, choice, audioLanguage, System.currentTimeMillis())
+                        }
+                    }
                     openDrawer = null
                     wakeOverlay()
                 },
                 onSelectQuality = { nextQuality ->
                     openDrawer = null
                     if (nextQuality != qualityBitrate) {
-                        onQualityChange(nextQuality, reporter.positionSeconds())
+                        onQualityChange(nextQuality, reporter.positionSeconds(), null)
                     } else {
                         wakeOverlay()
                     }
@@ -839,7 +936,7 @@ private fun ActivePlaybackView(
                 primaryLabel = if (onOriginal) "Play converted stream (8 Mbps)" else "Try again",
                 onPrimary = {
                     if (onOriginal) {
-                        onQualityChange(CONVERTED_FALLBACK_BITRATE, reporter.positionSeconds())
+                        onQualityChange(CONVERTED_FALLBACK_BITRATE, reporter.positionSeconds(), "Playback failed")
                     } else {
                         onRetry(reporter.positionSeconds())
                     }
@@ -867,122 +964,100 @@ private fun PlayerControlsOverlay(
     qualityBitrate: Long?,
     playPauseFocusRequester: FocusRequester,
     onSeekBarFocusChanged: (Boolean) -> Unit,
-    onClose: () -> Unit,
     onOpenAudio: () -> Unit,
     onOpenSubtitles: () -> Unit,
     onOpenQuality: () -> Unit,
-    onRewind: () -> Unit,
+    infoVisible: Boolean,
+    onToggleInfo: () -> Unit,
     onTogglePlayPause: () -> Unit,
-    onFastForward: () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    0.0f to Color.Black.copy(alpha = 0.72f),
-                    0.28f to Color.Black.copy(alpha = 0.25f),
-                    0.70f to Color.Black.copy(alpha = 0.28f),
-                    1.0f to Color.Black.copy(alpha = 0.82f),
-                ),
-            )
-            .padding(
-                horizontal = ConstellarrSpace.OverscanHorizontal,
-                vertical = ConstellarrSpace.OverscanVertical,
-            ),
-    ) {
-        // Top bar.
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-        ) {
-            PlayerIconButton(
-                icon = Icons.Rounded.Close,
-                contentDescription = "Close",
-                onClick = onClose,
-            )
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (paused) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(75.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center,
             ) {
+                Icon(
+                    imageVector = Icons.Rounded.Pause,
+                    contentDescription = "Paused",
+                    tint = ConstellarrColors.Foreground,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
+        }
+
+        // Bottom on-screen display: title, seek bar (focused first: left/right seek 10 s, OK pauses), track chips.
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color.Black.copy(alpha = 0f),
+                        0.45f to Color.Black.copy(alpha = 0.6f),
+                        1.0f to Color.Black.copy(alpha = 0.9f),
+                    ),
+                )
+                .padding(start = 56.dp, end = 56.dp, top = 70.dp, bottom = 30.dp),
+        ) {
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     text = title,
-                    style = ConstellarrType.MediaTitle,
+                    style = ConstellarrType.MediaTitle.copy(fontSize = 20.sp, fontWeight = FontWeight.Bold),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
-                        style = ConstellarrType.Label.copy(color = ConstellarrColors.MutedForeground),
+                        style = ConstellarrType.Label.copy(fontSize = 12.sp, color = Color(0xFFD1D1D6)),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(bottom = 3.dp),
                     )
                 }
             }
-
-            if (tracks.audio.size > 1) {
-                PlayerPillButton(
-                    label = "Audio",
-                    icon = Icons.Rounded.Audiotrack,
-                    onClick = onOpenAudio,
-                )
-            }
-            if (tracks.subtitles.isNotEmpty()) {
-                PlayerPillButton(
-                    label = "Subtitles",
-                    icon = Icons.Rounded.Subtitles,
-                    onClick = onOpenSubtitles,
-                )
-            }
-            PlayerPillButton(
-                label = qualityButtonLabel(qualityBitrate),
-                icon = Icons.Rounded.Tune,
-                onClick = onOpenQuality,
-            )
-        }
-
-        // Center transport controls.
-        Row(
-            modifier = Modifier.align(Alignment.Center),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Xxl),
-        ) {
-            PlayerTransportButton(
-                icon = Icons.Rounded.Replay10,
-                contentDescription = "Rewind 10 seconds",
-                large = false,
-                onClick = onRewind,
-            )
-            PlayerTransportButton(
-                icon = if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                contentDescription = if (paused) "Play" else "Pause",
-                large = true,
+            PlayerSeekBar(
+                positionProvider = positionProvider,
+                duration = duration,
+                onFocusChanged = onSeekBarFocusChanged,
                 onClick = onTogglePlayPause,
-                modifier = Modifier.focusRequester(playPauseFocusRequester),
+                modifier = Modifier
+                    .padding(top = 10.dp)
+                    .fillMaxWidth()
+                    .focusRequester(playPauseFocusRequester),
             )
-            PlayerTransportButton(
-                icon = Icons.Rounded.Forward10,
-                contentDescription = "Forward 10 seconds",
-                large = false,
-                onClick = onFastForward,
-            )
+            Row(
+                modifier = Modifier.padding(top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MarqueeButton(
+                    label = if (paused) "Play" else "Pause",
+                    icon = if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                    onClick = onTogglePlayPause,
+                    height = 31.dp,
+                )
+                if (tracks.subtitles.isNotEmpty()) {
+                    MarqueeButton(label = "Subtitles", icon = Icons.Rounded.Subtitles, onClick = onOpenSubtitles, height = 31.dp)
+                }
+                if (tracks.audio.size > 1) {
+                    MarqueeButton(label = "Audio", icon = Icons.Rounded.Audiotrack, onClick = onOpenAudio, height = 31.dp)
+                }
+                MarqueeButton(label = qualityButtonLabel(qualityBitrate), icon = Icons.Rounded.Tune, onClick = onOpenQuality, height = 31.dp)
+                MarqueeButton(
+                    label = if (infoVisible) "Hide info" else "Playback info",
+                    icon = Icons.Rounded.Info,
+                    onClick = onToggleInfo,
+                    height = 31.dp,
+                )
+            }
         }
-
-        // Bottom seek bar and tabular clock.
-        PlayerSeekBar(
-            positionProvider = positionProvider,
-            duration = duration,
-            onFocusChanged = onSeekBarFocusChanged,
-            onClick = onTogglePlayPause,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth(),
-        )
     }
 }
 
@@ -1006,16 +1081,12 @@ private fun PlayerSeekBar(
     } else {
         Double.NaN
     }
-    val trackShape = RoundedCornerShape(ConstellarrRadius.Full)
 
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Surface(
             onClick = onClick,
-            modifier = Modifier
-                .fillMaxWidth()
+            modifier = modifier
+                .height(22.dp)
                 .onFocusChanged { state ->
                     focused = state.isFocused
                     onFocusChanged(state.isFocused)
@@ -1023,52 +1094,55 @@ private fun PlayerSeekBar(
             shape = ClickableSurfaceDefaults.shape(shape = RoundedCornerShape(ConstellarrRadius.Md)),
             colors = ClickableSurfaceDefaults.colors(
                 containerColor = Color.Transparent,
-                focusedContainerColor = Color.White.copy(alpha = 0.08f),
-                pressedContainerColor = Color.White.copy(alpha = 0.12f),
+                focusedContainerColor = Color.Transparent,
+                pressedContainerColor = Color.Transparent,
             ),
-            border = ClickableSurfaceDefaults.border(
-                focusedBorder = Border(
-                    border = BorderStroke(1.5.dp, ConstellarrColors.Foreground.copy(alpha = 0.7f)),
-                    shape = RoundedCornerShape(ConstellarrRadius.Md),
-                ),
-            ),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1f, pressedScale = 1f),
             glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.CenterStart,
             ) {
+                val trackHeight = if (focused) 7.dp else 5.dp
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (focused) 7.dp else 5.dp)
-                        .clip(trackShape)
-                        .background(Color.White.copy(alpha = 0.24f)),
+                        .height(trackHeight)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.25f)),
                 ) {
                     if (fraction > 0f) {
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
                                 .fillMaxWidth(fraction)
-                                .background(ConstellarrColors.Signal),
+                                .background(ConstellarrColors.Foreground),
                         )
                     }
                 }
+                if (focused) {
+                    val thumb = 15.dp
+                    Box(
+                        modifier = Modifier
+                            .offset(x = (maxWidth * fraction - thumb / 2).coerceAtLeast(0.dp))
+                            .size(thumb)
+                            .clip(CircleShape)
+                            .background(ConstellarrColors.Foreground),
+                    )
+                }
             }
         }
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp),
+                .padding(top = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = formatClock(position),
-                style = ConstellarrType.Figures.copy(color = ConstellarrColors.Foreground),
+                style = ConstellarrType.Figures.copy(color = ConstellarrColors.Foreground, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
             )
             val rightClock = if (remaining.isFinite()) {
                 "-${formatClock(remaining)} · ${formatClock(duration)}"
@@ -1077,7 +1151,7 @@ private fun PlayerSeekBar(
             }
             Text(
                 text = rightClock,
-                style = ConstellarrType.Figures,
+                style = ConstellarrType.Figures.copy(color = Color(0xFFD1D1D6), fontSize = 11.5.sp),
             )
         }
     }
@@ -1233,8 +1307,19 @@ private fun PlayerSideDrawer(
         options.indexOfFirst { it.selected }.takeIf { it >= 0 } ?: 0
     }
 
+    // The list opens with the chosen option in view. An option the lazy list has not laid out yet
+    // cannot take focus, which left focus behind the drawer when a later track was the chosen one.
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = (initialFocusIndex - 2).coerceAtLeast(0))
     LaunchedEffect(panel) {
-        focusRequester.requestFocusSafely()
+        repeat(10) {
+            withFrameNanos { }
+            val focused = try {
+                focusRequester.requestFocus()
+            } catch (_: IllegalStateException) {
+                false
+            }
+            if (focused) return@LaunchedEffect
+        }
     }
 
     Box(
@@ -1272,6 +1357,7 @@ private fun PlayerSideDrawer(
             }
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
             ) {
@@ -1372,94 +1458,6 @@ private fun PlayerIconButton(
                 contentDescription = contentDescription,
                 tint = contentColor,
                 modifier = Modifier.size(20.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun PlayerPillButton(
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val shape = RoundedCornerShape(ConstellarrRadius.Full)
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = ConstellarrColors.GlassBackground,
-            contentColor = ConstellarrColors.Foreground,
-            focusedContainerColor = ConstellarrColors.Primary,
-            focusedContentColor = ConstellarrColors.PrimaryForeground,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f, pressedScale = 0.98f),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, ConstellarrColors.GlassBorder), shape = shape),
-            focusedBorder = Border(border = BorderStroke(2.dp, ConstellarrColors.Foreground), shape = shape),
-        ),
-        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
-    ) {
-        val contentColor = TvLocalContentColor.current
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = contentColor,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = label,
-                style = ConstellarrType.Label.copy(
-                    color = contentColor,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-@Composable
-private fun PlayerTransportButton(
-    icon: ImageVector,
-    contentDescription: String,
-    large: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val buttonSize = if (large) 76.dp else 56.dp
-    val iconSize = if (large) 38.dp else 28.dp
-    Surface(
-        onClick = onClick,
-        modifier = modifier.size(buttonSize),
-        shape = ClickableSurfaceDefaults.shape(shape = CircleShape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = ConstellarrColors.GlassBackground,
-            contentColor = ConstellarrColors.Foreground,
-            focusedContainerColor = ConstellarrColors.Primary,
-            focusedContentColor = ConstellarrColors.PrimaryForeground,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.1f, pressedScale = 0.96f),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, ConstellarrColors.GlassBorder), shape = CircleShape),
-            focusedBorder = Border(border = BorderStroke(2.dp, ConstellarrColors.Foreground), shape = CircleShape),
-        ),
-        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
-    ) {
-        val contentColor = TvLocalContentColor.current
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = contentColor,
-                modifier = Modifier.size(iconSize),
             )
         }
     }

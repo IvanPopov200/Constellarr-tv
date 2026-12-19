@@ -393,3 +393,70 @@ fun describeApiError(error: Throwable): String = when (error) {
     is ApiError -> error.message.ifBlank { "The server answered ${error.status}." }
     else -> error.message?.takeIf { it.isNotBlank() } ?: "Something went wrong."
 }
+
+/** Viewer filters on the Movies and Shows tabs. They read Jellyfin watch state, not server state. */
+enum class LibraryViewFilter(val label: String) {
+    All("All"),
+    Unwatched("Unwatched"),
+    InProgress("In progress"),
+}
+
+/** One poster on the Movies or Shows grid. */
+data class LibraryGridItem(
+    val card: LibraryCardItem,
+    val imdbId: String,
+    val genres: List<String>,
+    val playable: Boolean,
+    val watch: app.constellarr.tv.core.api.JellyfinWatch?,
+    /** Downloaded episodes, for shows: some but not all of them unwatched means "in progress". */
+    val episodeCount: Int? = null,
+) {
+    val watched: Boolean get() = watch?.played == true
+    val inProgress: Boolean
+        get() = when {
+            watch == null -> false
+            card.kind == MediaKind.Movie -> watch.inProgress
+            watch.played -> false
+            (watch.percent ?: 0.0) > 0.0 -> true
+            else -> {
+                val unplayed = watch.unplayedCount
+                unplayed != null && episodeCount != null && unplayed in 1 until episodeCount
+            }
+        }
+}
+
+/**
+ * Titles a viewer can watch or will soon be able to: anything with a playable file, plus titles
+ * that are downloading right now. Wanted and missing titles belong to the web app.
+ */
+fun isViewerVisible(card: LibraryCardItem, playable: Boolean): Boolean = playable || when (card.state) {
+    TitleState.Downloading, TitleState.Importing, TitleState.Paused -> true
+    else -> false
+}
+
+fun matchesViewFilter(item: LibraryGridItem, filter: LibraryViewFilter): Boolean = when (filter) {
+    LibraryViewFilter.All -> true
+    LibraryViewFilter.Unwatched -> item.playable && !item.watched && !item.inProgress
+    LibraryViewFilter.InProgress -> item.inProgress
+}
+
+fun libraryGenres(items: List<LibraryGridItem>): List<String> = items
+    .flatMap { it.genres }
+    .filter { it.isNotBlank() }
+    .groupingBy { it }
+    .eachCount()
+    .entries
+    .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
+    .map { it.key }
+
+fun filterLibraryGrid(
+    items: List<LibraryGridItem>,
+    filter: LibraryViewFilter,
+    genre: String?,
+    sort: LibrarySort,
+): List<LibraryGridItem> {
+    val filtered = items.filter { matchesViewFilter(it, filter) && (genre.isNullOrBlank() || genre in it.genres) }
+    val order = filterAndSortLibrary(filtered.map { it.card }, LibraryStatusFilter.All, sort)
+    val byKey = filtered.associateBy { "${it.card.kind}:${it.card.id}" }
+    return order.mapNotNull { byKey["${it.kind}:${it.id}"] }
+}

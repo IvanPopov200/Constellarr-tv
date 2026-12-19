@@ -10,7 +10,9 @@ import app.constellarr.tv.core.api.DownloadStorage
 import app.constellarr.tv.core.api.DownloadsApi
 import app.constellarr.tv.core.api.ExploreResponse
 import app.constellarr.tv.core.api.HomeApi
+import app.constellarr.tv.core.api.JellyfinBrowseApi
 import app.constellarr.tv.core.api.JellyfinRows
+import app.constellarr.tv.core.api.JellyfinWatchIndex
 import app.constellarr.tv.core.api.Movie
 import app.constellarr.tv.core.api.MoviesApi
 import app.constellarr.tv.core.api.OperationalAlert
@@ -96,6 +98,11 @@ data class JellyfinCacheState(
     val error: String? = null,
 )
 
+data class WatchCacheState(
+    val index: JellyfinWatchIndex? = null,
+    val loaded: Boolean = false,
+)
+
 data class ExploreCacheState(
     val response: ExploreResponse? = null,
     val loaded: Boolean = false,
@@ -153,6 +160,12 @@ class SessionDataStore(
 
     private val _jellyfin = MutableStateFlow(JellyfinCacheState())
     val jellyfin: StateFlow<JellyfinCacheState> = _jellyfin.asStateFlow()
+
+    private val _watch = MutableStateFlow(WatchCacheState())
+
+    /** Jellyfin watched state for library titles. Optional: stays empty when Jellyfin cannot be read. */
+    val watch: StateFlow<WatchCacheState> = _watch.asStateFlow()
+    private var watchJob: Job? = null
 
     private val _explore = MutableStateFlow(ExploreCacheState())
     val explore: StateFlow<ExploreCacheState> = _explore.asStateFlow()
@@ -351,6 +364,35 @@ class SessionDataStore(
                 )
             }
         }
+    }
+
+    fun ensureWatchLoaded() {
+        if (!canReadLibrary) return
+        if (_watch.value.loaded || watchJob?.isActive == true) return
+        refreshWatch()
+    }
+
+    fun refreshWatch() {
+        if (!canReadLibrary) return
+        if (watchJob?.isActive == true) return
+        watchJob = scope.launch {
+            val index = try {
+                JellyfinBrowseApi.watchIndex(api)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            _watch.value = WatchCacheState(index = index ?: _watch.value.index, loaded = true)
+        }
+    }
+
+    /** Called when the player closes, so resume points and watched marks catch up. */
+    fun refreshAfterPlayback() {
+        if (!canReadLibrary) return
+        refreshJellyfin(silent = true)
+        watchJob?.cancel()
+        refreshWatch()
     }
 
     fun ensureExploreLoaded() {
@@ -603,6 +645,7 @@ class SessionDataStore(
     fun refreshHome(silent: Boolean) {
         if (canReadLibrary) {
             refreshJellyfin(silent)
+            refreshWatch()
             refreshLibrary(silent)
             refreshExplore(silent)
         }
@@ -617,6 +660,7 @@ class SessionDataStore(
     fun ensureHomeLoaded() {
         if (canReadLibrary) {
             ensureJellyfinLoaded()
+            ensureWatchLoaded()
             ensureLibraryLoaded()
             ensureExploreLoaded()
         }

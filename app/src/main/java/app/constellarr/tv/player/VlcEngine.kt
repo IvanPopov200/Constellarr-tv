@@ -112,6 +112,8 @@ fun VlcEngineView(
 
     val handle = remember(session) {
         object : PlaybackEngineHandle {
+            override fun stats(): PlaybackStats? = session.stats()
+
             override fun seek(seconds: Double) {
                 if (session.released.get()) return
                 val targetMs = max(0L, (seconds * 1000.0).roundToLong())
@@ -443,6 +445,43 @@ private class VlcSession(
 
     @Volatile
     private var streamProxy: LocalStreamProxy? = null
+
+    // Called on the main thread only while the info panel is visible. getMedia retains
+    // the native media. Pair it with release even while tracks are still being discovered.
+    fun stats(): PlaybackStats? {
+        if (released.get() || !hasLoadedMedia) return null
+        val media = mediaPlayer.media ?: return null
+        try {
+            val counters = media.stats
+            // Media caches the first nonempty track list. On HLS it can contain only
+            // subtitles before the first segment renders, even after a video ID is set.
+            var video: IMedia.VideoTrack? = null
+            var audio: IMedia.AudioTrack? = null
+            if ((counters?.displayedPictures ?: 0) > 0) {
+                val videoId = mediaPlayer.videoTrack
+                val audioId = mediaPlayer.audioTrack
+                for (i in 0 until media.trackCount) {
+                    when (val track = media.getTrack(i)) {
+                        is IMedia.VideoTrack -> if (track.id == videoId && videoId != DISABLED_TRACK_ID) video = track
+                        is IMedia.AudioTrack -> if (track.id == audioId && audioId != DISABLED_TRACK_ID) audio = track
+                    }
+                }
+            }
+            return PlaybackStats(
+                videoCodec = video?.codec,
+                width = video?.width,
+                height = video?.height,
+                frameRate = video?.takeIf { it.frameRateDen > 0 }?.let { it.frameRateNum.toDouble() / it.frameRateDen },
+                audioCodec = audio?.codec,
+                audioChannels = audio?.channels,
+                displayedFrames = counters?.displayedPictures,
+                lostFrames = counters?.lostPictures,
+                receivedBytes = streamProxy?.receivedBytes,
+            )
+        } finally {
+            media.release()
+        }
+    }
 
     fun replaceProxy(onRedirectBlocked: () -> Unit): LocalStreamProxy {
         safely { streamProxy?.close() }

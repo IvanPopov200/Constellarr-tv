@@ -1,66 +1,79 @@
 package app.constellarr.tv.feature.explore
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.runtime.saveable.rememberSaveable
-import app.constellarr.tv.core.api.ExploreRow
-import kotlinx.coroutines.delay
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.automirrored.rounded.Article
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Inbox
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.window.Dialog
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
-import app.constellarr.tv.core.api.DiscoveryApi
+import app.constellarr.tv.core.api.ExploreCard
 import app.constellarr.tv.core.api.Permissions
 import app.constellarr.tv.core.session.SessionDataStore
 import app.constellarr.tv.core.session.SessionState
 import app.constellarr.tv.core.theme.ConstellarrColors
 import app.constellarr.tv.core.theme.ConstellarrSpace
-import app.constellarr.tv.core.theme.ConstellarrType
+import app.constellarr.tv.core.ui.LocalShellFocus
+import app.constellarr.tv.core.ui.ShellContentEntry
+import app.constellarr.tv.core.ui.awaitContentTurn
+import app.constellarr.tv.core.ui.Marquee
+import app.constellarr.tv.core.ui.MarqueeActionSheet
+import app.constellarr.tv.core.ui.MarqueeBackdrop
+import app.constellarr.tv.core.ui.MarqueeOptionSheet
+import app.constellarr.tv.core.ui.MarqueePill
+import app.constellarr.tv.core.ui.MarqueePosterCard
+import app.constellarr.tv.core.ui.MarqueeRow
+import app.constellarr.tv.core.ui.MarqueeTab
+import app.constellarr.tv.core.ui.MarqueeToastHost
+import app.constellarr.tv.core.ui.ProvideTvRowPivotBringIntoViewSpec
+import app.constellarr.tv.core.ui.SheetAction
 import app.constellarr.tv.core.ui.TvEmptyState
 import app.constellarr.tv.core.ui.TvErrorState
-import app.constellarr.tv.core.ui.TvFilterChip
-import app.constellarr.tv.core.ui.TvHeroBanner
 import app.constellarr.tv.core.ui.TvLoadingSkeleton
-import app.constellarr.tv.core.ui.TvMediaRail
-import app.constellarr.tv.core.ui.TvPosterCard
-import app.constellarr.tv.core.ui.TvPrimaryButton
-import app.constellarr.tv.core.ui.TvSecondaryButton
+import app.constellarr.tv.core.ui.rememberMarqueeToast
 import app.constellarr.tv.core.ui.resolveArtwork
-import app.constellarr.tv.core.ui.tvDpadTextNavigation
-import kotlinx.coroutines.CancellationException
+import app.constellarr.tv.feature.common.HeroInfo
+import app.constellarr.tv.feature.common.exploreSubject
+import app.constellarr.tv.feature.common.rememberHeroPresentation
+
+private sealed interface DiscoverSheet {
+    data object Genre : DiscoverSheet
+    data class Card(val card: ExploreCard) : DiscoverSheet
+    data class Request(val card: ExploreCard) : DiscoverSheet
+}
 
 @Composable
 fun ExploreScreen(
@@ -73,20 +86,16 @@ fun ExploreScreen(
 ) {
     val allowed = canAccessExplore(signedIn)
     val canReadRequests = signedIn.hasPermission(Permissions.REQUESTS_READ)
+    val stateModifier = Modifier
+        .fillMaxSize()
+        .background(ConstellarrColors.Background)
+        .padding(start = Marquee.Edge, end = Marquee.Edge, top = Marquee.TopBarHeight + 16.dp, bottom = ConstellarrSpace.OverscanVertical)
 
     if (!allowed) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(ConstellarrColors.Background)
-                .padding(
-                    horizontal = ConstellarrSpace.OverscanHorizontal,
-                    vertical = ConstellarrSpace.OverscanVertical,
-                ),
-        ) {
+        Box(modifier = stateModifier) {
             TvEmptyState(
-                title = "Explore is not available for this account",
-                message = "Your account needs library or request permissions to browse Explore.",
+                title = "Discover is not available for this account",
+                message = "Your account needs library or request permissions to browse Discover.",
             )
         }
         return
@@ -96,358 +105,256 @@ fun ExploreScreen(
     val data = exploreState.response
     val loading = exploreState.loading || (!exploreState.loaded && exploreState.error == null)
     val error = exploreState.error
-    val tailored = exploreState.tailored
 
     var filter by rememberSaveable { mutableStateOf(ExploreKindFilter.All) }
-    var heroIndex by rememberSaveable { mutableIntStateOf(0) }
-    var genre by rememberSaveable { mutableStateOf("") }
-    var editing by remember { mutableStateOf(false) }
-    var query by rememberSaveable { mutableStateOf("") }
-    var returnToPoster by rememberSaveable { mutableStateOf<String?>(null) }
-    val term = query.trim()
-    var results by remember(signedIn.api, term) { mutableStateOf<ExploreRow?>(null) }
-    var searchError by remember(signedIn.api, term) { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(signedIn.api, term) {
-        if (term.isEmpty()) return@LaunchedEffect
-        delay(350)
-        try {
-            results = ExploreRow("search", "Search results", DiscoveryApi.search(signedIn.api, term))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            searchError = describeApiError(e)
+    var genre by rememberSaveable { mutableStateOf<String?>(null) }
+    var focusedRowId by rememberSaveable { mutableStateOf<String?>(null) }
+    var focusedCard by remember { mutableStateOf<ExploreCard?>(null) }
+    var initialFocusDone by rememberSaveable { mutableStateOf(false) }
+    var screenHasFocus by remember { mutableStateOf(false) }
+    var sheet by remember { mutableStateOf<DiscoverSheet?>(null) }
+    val genrePillFocus = remember { FocusRequester() }
+    var genreSheetOpen by remember { mutableStateOf(false) }
+    // The genre sheet hands focus back to its pill.
+    LaunchedEffect(sheet) {
+        if (sheet == null && genreSheetOpen) {
+            withFrameNanos { }
+            try {
+                genrePillFocus.requestFocus()
+            } catch (_: IllegalStateException) {
+                // The pill scrolled away.
+            }
+            genreSheetOpen = false
         }
     }
+    val toast = rememberMarqueeToast()
 
-    val canPersonalize = signedIn.hasPermission(Permissions.LIBRARY_READ)
     LaunchedEffect(dataStore, signedIn.user) {
         dataStore.ensureExploreLoaded()
-    }
-    LaunchedEffect(dataStore, signedIn.user, canPersonalize) {
         dataStore.ensureTailoredLoaded()
     }
 
-    if (editing) {
-        Dialog(onDismissRequest = { editing = false }) {
-            val focus = remember { FocusRequester() }
-            LaunchedEffect(Unit) { focus.requestFocus() }
-            Column(
-                modifier = Modifier.background(ConstellarrColors.Raised).padding(ConstellarrSpace.Lg),
-                verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-            ) {
-                OutlinedTextField(
-                    value = query, onValueChange = { query = it; genre = "" },
-                    singleLine = true, placeholder = { Text("Search Explore") },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { editing = false }),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus)
-                        .tvDpadTextNavigation(LocalFocusManager.current),
+    val notSetUp = if (data == null) notSetUpReason(error) else null
+    when {
+        loading && data == null -> {
+            Box(modifier = stateModifier) { TvLoadingSkeleton(showHero = true, railCount = 3) }
+            return
+        }
+
+        notSetUp != null -> {
+            Box(modifier = stateModifier) {
+                TvEmptyState(
+                    title = "Discover is not set up yet",
+                    message = notSetUp,
+                    actionLabel = if (canReadRequests) "Your requests" else null,
+                    onAction = if (canReadRequests) onOpenRequests else null,
                 )
-                TvPrimaryButton("Show results", { editing = false })
+            }
+            return
+        }
+
+        error != null && data == null -> {
+            Box(modifier = stateModifier) {
+                TvErrorState(
+                    title = "Could not load Discover",
+                    message = describeApiError(error),
+                    onRetry = { dataStore.refreshExplore(silent = false) },
+                )
+            }
+            return
+        }
+    }
+
+    val serverUrl = signedIn.connection.serverUrl
+    val token = signedIn.connection.token
+    val curated = remember(data, exploreState.tailored) { curateExplore(data?.rows.orEmpty(), exploreState.tailored) }
+    val genres = remember(curated) { discoverGenres(curated) }
+    val rows = remember(curated, filter, genre) { filterDiscoverRows(curated, filter, genre) }
+    val defaultCard = rows.firstOrNull()?.cards?.firstOrNull()
+    val subject = (focusedCard ?: defaultCard)?.let { card ->
+        exploreSubject(card, why = if (focusedRowId == "for-you") card.overview.takeIf { it.isNotBlank() } else null)
+    }
+    val presentation = rememberHeroPresentation(signedIn.api, serverUrl, token, subject)
+    val listState = rememberLazyListState()
+    val rowRequesters = remember { HashMap<String, FocusRequester>() }
+    fun requesterFor(id: String) = rowRequesters.getOrPut(id) { FocusRequester() }
+
+    // Land on the first row (or the row the viewer came back to), never on the filter pills.
+    val shellFocus = LocalShellFocus.current
+    ShellContentEntry(
+        rows.firstOrNull { it.id == focusedRowId }?.let { requesterFor(it.id) }
+            ?: rows.firstOrNull()?.let { requesterFor(it.id) },
+    )
+    LaunchedEffect(rows.isNotEmpty()) {
+        if (rows.isEmpty()) return@LaunchedEffect
+        // Opened from the tab bar: focus stays there until the viewer comes down.
+        shellFocus.awaitContentTurn()
+        if (initialFocusDone && screenHasFocus) return@LaunchedEffect
+        repeat(20) {
+            withFrameNanos { }
+            val target = rows.indexOfFirst { it.id == focusedRowId }.takeIf { it >= 0 } ?: 0
+            val listIndex = target + 1
+            if (listState.firstVisibleItemIndex != listIndex) {
+                listState.scrollToItem(listIndex)
+                withFrameNanos { }
+            }
+            val ok = try {
+                requesterFor(rows[target].id).requestFocus()
+            } catch (_: IllegalStateException) {
+                false
+            }
+            if (ok) {
+                initialFocusDone = true
+                return@LaunchedEffect
             }
         }
     }
 
-    val notSetUp = if (data == null) notSetUpReason(error) else null
-    val serverUrl = signedIn.connection.serverUrl
-    val token = signedIn.connection.token
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onFocusChanged { screenHasFocus = it.hasFocus },
+    ) {
+        MarqueeBackdrop(art = presentation.art)
+        HeroInfo(
+            presentation = presentation,
+            synopsisLines = if (presentation.subject?.context != null) 2 else 3,
+            modifier = Modifier
+                .padding(start = Marquee.Edge, top = Marquee.HeroTop)
+                .width(500.dp),
+        )
 
-    when {
-        loading && data == null -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(ConstellarrColors.Background),
-            ) {
-                TvLoadingSkeleton(showHero = true, railCount = 3)
-            }
-        }
-
-        notSetUp != null -> {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(ConstellarrColors.Background)
-                    .padding(
-                        horizontal = ConstellarrSpace.OverscanHorizontal,
-                        vertical = ConstellarrSpace.OverscanVertical,
-                    ),
-                verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Lg),
-            ) {
-                if (canReadRequests) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(text = "Explore", style = ConstellarrType.PageTitle)
-                        TvSecondaryButton(
-                            label = "Requests",
-                            icon = Icons.Rounded.Inbox,
-                            onClick = onOpenRequests,
-                        )
-                    }
-                }
-                TvEmptyState(
-                    title = "Explore is not set up yet",
-                    message = notSetUp,
-                )
-            }
-        }
-
-        error != null && data == null -> {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(ConstellarrColors.Background)
-                    .padding(
-                        horizontal = ConstellarrSpace.OverscanHorizontal,
-                        vertical = ConstellarrSpace.OverscanVertical,
-                    ),
-                verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Lg),
-            ) {
-                TvErrorState(
-                    title = "Could not load Explore",
-                    message = describeApiError(error),
-                    onRetry = {
-                        dataStore.refreshExplore(silent = false)
-                        dataStore.refreshTailored()
-                    },
-                )
-            }
-        }
-
-        else -> {
-            val rows = data?.rows.orEmpty()
-            val allRows = if (term.isEmpty()) rows else listOfNotNull(results)
-            val genres = remember(allRows, genre) {
-                (allRows.flatMap { row -> row.cards.flatMap { it.genres } } + genre).filter { it.isNotBlank() }.distinct().sorted()
-            }
-            val filteredRows = remember(allRows, filter, genre, tailored, term) {
-                if (term.isEmpty() && genre.isEmpty() && filter == ExploreKindFilter.All) curateExplore(rows, tailored)
-                else filterExploreRows(allRows, filter, genre)
-            }
-            val featured = remember(rows, term, genre, filter) {
-                if (term.isEmpty() && genre.isEmpty() && filter == ExploreKindFilter.All) pickFeaturedCards(rows) else emptyList()
-            }
-            val activeHeroIndex = if (featured.isEmpty()) 0 else heroIndex.coerceIn(0, featured.lastIndex)
-
+        ProvideTvRowPivotBringIntoViewSpec(pivot = 38.dp) {
             LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(bottom = 260.dp),
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(ConstellarrColors.Background),
-                contentPadding = PaddingValues(bottom = ConstellarrSpace.OverscanVertical),
-                verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Xl),
-            ) {
-                if (featured.isNotEmpty()) {
-                    val active = featured[activeHeroIndex]
-                    item(key = "explore-hero", contentType = "hero") {
-                        val meta = listOfNotNull(
-                            active.year?.takeIf { it > 0 }?.toString(),
-                            if (active.mediaType == "movie") "Movie" else "Series",
-                        ).joinToString(" · ")
-                        TvHeroBanner(
-                            eyebrow = "#${activeHeroIndex + 1} Trending",
-                            title = active.title,
-                            meta = meta,
-                            summary = active.overview,
-                            backdrop = resolveArtwork(serverUrl, token, active.backdrop, 1280),
-                            poster = resolveArtwork(serverUrl, token, active.poster, 480),
-                            kind = cardMediaKind(active.mediaType),
-                            rating = active.rating.takeIf { it > 0.0 },
-                            status = exploreCardStatus(active),
-                            primaryAction = {
-                                val inLib = active.libraryShortcut(signedIn) != null
-                                TvPrimaryButton(
-                                    label = if (inLib) "Open in library" else "View title",
-                                    icon = if (inLib) Icons.Rounded.PlayArrow else Icons.Rounded.AutoAwesome,
-                                    onClick = {
-                                        openExploreCard(
-                                            signedIn = signedIn,
-                                            card = active,
-                                            onOpenMovie = onOpenMovie,
-                                            onOpenSeries = onOpenSeries,
-                                            onOpenExploreTitle = onOpenExploreTitle,
-                                        )
-                                    },
-                                )
-                            },
-                            secondaryAction = if (featured.size > 1) {
-                                {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-                                    ) {
-                                        TvSecondaryButton(
-                                            label = "Previous",
-                                            icon = Icons.Rounded.ChevronLeft,
-                                            onClick = {
-                                                heroIndex = if (activeHeroIndex == 0) {
-                                                    featured.lastIndex
-                                                } else {
-                                                    activeHeroIndex - 1
-                                                }
-                                            },
-                                        )
-                                        TvSecondaryButton(
-                                            label = "Next",
-                                            icon = Icons.Rounded.ChevronRight,
-                                            onClick = {
-                                                heroIndex = (activeHeroIndex + 1) % featured.size
-                                            },
-                                        )
-                                        Text(
-                                            text = "${activeHeroIndex + 1} / ${featured.size}",
-                                            style = ConstellarrType.Figures,
-                                            modifier = Modifier.padding(start = ConstellarrSpace.Xs),
-                                        )
-                                    }
-                                }
-                            } else {
-                                null
-                            },
+                    .padding(top = Marquee.RowsTop)
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.verticalGradient(0f to Color.Transparent, (15.dp.toPx() / size.height) to Color.Black),
+                            blendMode = BlendMode.DstIn,
                         )
                     }
-                }
-
-                item(key = "explore-controls", contentType = "controls") {
+                    .focusGroup(),
+            ) {
+                item(key = "discover-controls", contentType = "controls") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = ConstellarrSpace.OverscanHorizontal)
-                            .padding(top = if (featured.isEmpty()) ConstellarrSpace.OverscanVertical else 0.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                            .padding(start = Marquee.Edge - 12.dp, end = Marquee.Edge, top = 14.dp, bottom = 14.dp)
+                            .focusGroup(),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            ExploreKindFilter.entries.forEach { kind ->
-                                TvFilterChip(
-                                    label = kind.label,
-                                    selected = filter == kind,
-                                    onClick = {
-                                        filter = kind
-                                        heroIndex = 0
-                                    },
-                                )
-                            }
+                        ExploreKindFilter.entries.forEach { kind ->
+                            MarqueeTab(
+                                label = if (kind == ExploreKindFilter.Tv) "Shows" else kind.label,
+                                selected = filter == kind,
+                                onClick = { filter = kind },
+                            )
                         }
-
+                        Spacer(Modifier.width(8.dp))
+                        if (genres.isNotEmpty()) {
+                            MarqueePill(
+                                label = genre ?: "All genres",
+                                trailingIcon = Icons.Rounded.ExpandMore,
+                                onClick = {
+                                    genreSheetOpen = true
+                                    sheet = DiscoverSheet.Genre
+                                },
+                                modifier = Modifier.focusRequester(genrePillFocus),
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
                         if (canReadRequests) {
-                            TvSecondaryButton(
-                                label = "Requests",
-                                icon = Icons.Rounded.Inbox,
-                                onClick = onOpenRequests,
+                            MarqueePill(label = "Requests", icon = Icons.Rounded.Inbox, onClick = onOpenRequests)
+                        }
+                    }
+                }
+
+                if (rows.isEmpty()) {
+                    item(key = "discover-empty") {
+                        TvEmptyState(
+                            title = "Nothing matches",
+                            message = "No titles match ${listOfNotNull(filter.label.takeIf { filter != ExploreKindFilter.All }, genre).joinToString(" and ")}.",
+                            actionLabel = "Show everything",
+                            onAction = {
+                                filter = ExploreKindFilter.All
+                                genre = null
+                            },
+                            modifier = Modifier.padding(horizontal = Marquee.Edge, vertical = 12.dp),
+                        )
+                    }
+                }
+
+                items(rows, key = { "row:${it.id}" }, contentType = { "poster-row" }) { row ->
+                    MarqueeRow(title = row.title, focusRequester = requesterFor(row.id)) {
+                        items(row.cards, key = { "${row.id}:${it.mediaType}:${it.tmdbId}" }, contentType = { "poster" }) { card ->
+                            val inLibrary = card.libraryStatus == "available"
+                            MarqueePosterCard(
+                                title = card.title,
+                                poster = resolveArtwork(serverUrl, token, card.poster, 240),
+                                kind = cardMediaKind(card.mediaType),
+                                badge = if (inLibrary) "In library" else null,
+                                status = if (inLibrary) null else exploreCardStatus(card)?.takeIf { card.requestStatus != null || card.libraryStatus != null },
+                                progress = if (card.libraryStatus == "downloading") card.progress?.toFloat()?.div(100f) else null,
+                                onFocused = {
+                                    focusedRowId = row.id
+                                    focusedCard = card
+                                },
+                                onMenu = { sheet = DiscoverSheet.Card(card) },
+                                onClick = { openExploreCard(signedIn, card, onOpenMovie, onOpenSeries, onOpenExploreTitle) },
                             )
                         }
                     }
                 }
-
-                item(key = "explore-query", contentType = "search-bar") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = ConstellarrSpace.OverscanHorizontal),
-                        horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-                    ) {
-                        TvSecondaryButton(
-                            label = if (term.isEmpty()) "Search Explore" else "Search · $term",
-                            modifier = Modifier.weight(1f),
-                            onClick = { editing = true },
-                        )
-                        if (term.isNotEmpty()) TvSecondaryButton("Clear", { query = ""; genre = "" })
-                    }
-                }
-                if (genres.isNotEmpty()) item(key = "genres", contentType = "genre-chips") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = ConstellarrSpace.OverscanHorizontal),
-                        horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
-                    ) {
-                        items(listOf("") + genres, key = { it }, contentType = { "chip" }) { name ->
-                            TvFilterChip(name.ifBlank { "All genres" }, genre == name, onClick = { genre = name })
-                        }
-                    }
-                }
-                if (term.isNotEmpty() && results == null) {
-                    item { Text(searchError ?: "Searching…", modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal)) }
-                } else if (term.isEmpty() && allRows.isEmpty() && filteredRows.isEmpty()) {
-                    item(key = "explore-empty") {
-                        TvEmptyState(
-                            title = "Nothing to explore yet",
-                            message = "TMDB lists appear here once the server has loaded them.",
-                            modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
-                        )
-                    }
-                } else if (filteredRows.isEmpty()) {
-                    item(key = "explore-filter-empty") {
-                        TvEmptyState(
-                            title = "No matching titles",
-                            message = "Try another title or clear your filters.",
-                            actionLabel = "Show all",
-                            onAction = {
-                                filter = ExploreKindFilter.All
-                                query = ""
-                                genre = ""
-                                heroIndex = 0
-                            },
-                            modifier = Modifier.padding(horizontal = ConstellarrSpace.OverscanHorizontal),
-                        )
-                    }
-                } else {
-                    itemsIndexed(
-                        items = filteredRows,
-                        key = { _, row -> "rail-${row.id}" },
-                        contentType = { _, _ -> "poster-rail" },
-                    ) { _, row ->
-                        val ranked = row.id == "trending-week"
-                        val cards = if (ranked) row.cards.take(10) else row.cards
-                        TvMediaRail(title = row.title) {
-                            itemsIndexed(
-                                items = cards,
-                                key = { _, card -> "${row.id}-${card.mediaType}-${card.tmdbId}" },
-                                contentType = { _, _ -> if (ranked) "ranked-poster" else "poster-card" },
-                            ) { cardIndex, card ->
-                                val subtitle = card.year?.takeIf { it > 0 }?.toString()
-                                    ?: if (card.mediaType == "movie") "Movie" else "Series"
-                                val key = "${row.id}-${card.mediaType}-${card.tmdbId}"
-                                val cardModifier = if (returnToPoster == key) {
-                                    val focus = remember(key) { FocusRequester() }
-                                    LaunchedEffect(key) {
-                                        focus.requestFocus()
-                                        returnToPoster = null
-                                    }
-                                    Modifier.focusRequester(focus)
-                                } else {
-                                    Modifier
-                                }
-                                TvPosterCard(
-                                    modifier = cardModifier,
-                                    title = card.title,
-                                    subtitle = if (row.id == "for-you") card.overview else subtitle,
-                                    artwork = resolveArtwork(serverUrl, token, card.poster, 320),
-                                    kind = cardMediaKind(card.mediaType),
-                                    status = exploreCardStatus(card),
-                                    inLibrary = card.libraryStatus == "available",
-                                    rating = card.rating.takeIf { it > 0.0 },
-                                    progress = if (card.libraryStatus == "downloading") card.progress?.toFloat() else null,
-                                    rank = if (ranked) cardIndex + 1 else null,
-                                    onClick = {
-                                        returnToPoster = key
-                                        openExploreCard(
-                                            signedIn = signedIn,
-                                            card = card,
-                                            onOpenMovie = onOpenMovie,
-                                            onOpenSeries = onOpenSeries,
-                                            onOpenExploreTitle = onOpenExploreTitle,
-                                        )
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
             }
         }
+        MarqueeToastHost(toast)
+    }
+
+    when (val current = sheet) {
+        null -> Unit
+        DiscoverSheet.Genre -> MarqueeOptionSheet(
+            title = "Genre",
+            options = listOf<Pair<String?, String>>(null to "All genres") + genres.map { it to it },
+            selected = genre,
+            onSelect = { genre = it },
+            onDismiss = { if (sheet === current) sheet = null },
+        )
+
+        is DiscoverSheet.Card -> {
+            val card = current.card
+            MarqueeActionSheet(
+                title = card.title,
+                subtitle = exploreCardStatus(card)?.label,
+                actions = buildList {
+                    add(
+                        SheetAction(
+                            "Go to details",
+                            { openExploreCard(signedIn, card, onOpenMovie, onOpenSeries, onOpenExploreTitle) },
+                            icon = Icons.AutoMirrored.Rounded.Article,
+                        ),
+                    )
+                    if (card.canRequest(signedIn)) add(SheetAction("Request", { sheet = DiscoverSheet.Request(card) }, icon = Icons.Rounded.Add))
+                },
+                onDismiss = { if (sheet === current) sheet = null },
+            )
+        }
+
+        is DiscoverSheet.Request -> ExploreRequestSheet(
+            signedIn = signedIn,
+            card = current.card,
+            onRequested = {
+                sheet = null
+                toast.show("Requested ${current.card.title}. It shows up in your library when it is ready.")
+                dataStore.refreshExplore(silent = true)
+            },
+            onDismiss = { sheet = null },
+        )
     }
 }

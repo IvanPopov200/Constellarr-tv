@@ -1,5 +1,7 @@
 package app.constellarr.tv.navigation
 
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -34,6 +36,7 @@ import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -43,6 +46,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -53,6 +57,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -72,7 +77,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -84,6 +88,7 @@ import androidx.tv.material3.Glow
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import app.constellarr.tv.core.api.Permissions
+import app.constellarr.tv.core.api.PlayStart
 import app.constellarr.tv.core.api.PlaybackTarget
 import app.constellarr.tv.core.session.DownloadsCacheState
 import app.constellarr.tv.core.session.SessionDataStore
@@ -94,7 +99,11 @@ import app.constellarr.tv.core.theme.ConstellarrRadius
 import app.constellarr.tv.core.theme.ConstellarrSpace
 import app.constellarr.tv.core.theme.ConstellarrType
 import app.constellarr.tv.core.ui.ConstellarrBrandMark
-import app.constellarr.tv.core.ui.TvAvatar
+import app.constellarr.tv.core.ui.Marquee
+import app.constellarr.tv.core.ui.LocalShellFocus
+import app.constellarr.tv.core.ui.MarqueeTab
+import app.constellarr.tv.core.ui.ShellFocus
+import app.constellarr.tv.core.ui.avatarInitials
 import app.constellarr.tv.feature.downloads.DownloadsScreen
 import app.constellarr.tv.feature.explore.ExploreScreen
 import app.constellarr.tv.feature.explore.ExploreTitleScreen
@@ -113,31 +122,45 @@ import kotlinx.coroutines.flow.first
 
 private enum class TopDestination(
     val label: String,
-    val icon: ImageVector,
     val route: Any,
 ) {
-    Search("Search", Icons.Rounded.Search, SearchRoute),
-    Home("Home", Icons.Rounded.Home, HomeRoute),
-    Library("Library", Icons.Rounded.VideoLibrary, LibraryRoute),
-    Explore("Explore", Icons.Rounded.Explore, ExploreRoute),
-    Downloads("Downloads", Icons.Rounded.Download, DownloadsRoute),
+    Home("Home", HomeRoute),
+    Movies("Movies", LibraryRoute("movie")),
+    Shows("Shows", LibraryRoute("tv")),
+    Discover("Discover", ExploreRoute),
+    Downloads("Downloads", DownloadsRoute),
+    Search("", SearchRoute),
 }
 
-private val CollapsedRailWidth = 72.dp
-private val ExpandedRailWidth = 232.dp
-private val ExpandedRailInnerItemWidth = ExpandedRailWidth - (ConstellarrSpace.Md * 2) - 1.dp
-private val RailItemShape = RoundedCornerShape(ConstellarrRadius.Md)
-private val RailSelectedContainer = Color.White.copy(alpha = 0.08f)
-private const val RAIL_ANIM_MS = 150
 private const val DETAIL_ENTER_MS = 100
 private const val DETAIL_EXIT_MS = 80
 
+// Moving along the tab bar opens each tab once focus rests on it this long, so passing over a tab
+// on the way to another does not build its screen.
+private const val TAB_FOLLOW_DELAY_MS = 160L
+private const val UP_INTO_BAR_MS = 400L
+private const val LAST_PLAYED_EPISODE_KEY = "lastPlayedEpisodeId"
+
 private class FocusHandoffTracker {
-    var pendingContentFocus: Boolean = false
+    var pendingContentFocus: Boolean = true
     var contentHasFocus: Boolean = false
+
+    // The viewer has been in this tab's screen since it opened, so Down from the bar returns to
+    // where they were rather than to the screen's entry point.
+    var contentVisited: Boolean = false
+
+    // When Up was last pressed. Focus that reaches the bar right after it was moved there by the
+    // viewer; focus that falls into the bar when a screen's focused item goes away was not.
+    var upPressedAt: Long = 0L
 }
 
-private fun NavDestination?.isTopLevelRailRoute(): Boolean =
+private fun FocusRequester.tryRequestFocus(): Boolean = try {
+    requestFocus()
+} catch (_: IllegalStateException) {
+    false
+}
+
+private fun NavDestination?.isTopLevelRoute(): Boolean =
     this == null ||
         hasRoute<HomeRoute>() ||
         hasRoute<LibraryRoute>() ||
@@ -203,6 +226,13 @@ private fun SignedInShell(
     val currentDestination = backStackEntry?.destination
     val contentFocusRequester = remember { FocusRequester() }
     var contentFocusNonce by remember { mutableIntStateOf(0) }
+    val shellFocus = remember { ShellFocus() }
+    val barHasFocus = shellFocus.barHasFocus
+    val barFocusRequester = remember { FocusRequester() }
+    val tabRequesters = remember { TopDestination.entries.associateWith { FocusRequester() } }
+    val accountRequester = remember { FocusRequester() }
+    // The tab focus rests on, opened once focus has stayed there for TAB_FOLLOW_DELAY_MS.
+    var pendingTab by remember { mutableStateOf<Any?>(null) }
     val focusTracker = remember { FocusHandoffTracker() }
     val shellScope = rememberCoroutineScope()
 
@@ -231,16 +261,13 @@ private fun SignedInShell(
         // Wait for the incoming route to become active before requesting focus.
         backStackEntry?.lifecycle?.currentStateFlow?.first { it == Lifecycle.State.RESUMED }
         withFrameNanos { }
-        repeat(24) { attempt ->
+        repeat(75) { attempt ->
             if (!focusTracker.pendingContentFocus || focusTracker.contentHasFocus) {
                 focusTracker.pendingContentFocus = false
                 return@LaunchedEffect
             }
-            val focused = try {
-                contentFocusRequester.requestFocus()
-            } catch (_: IllegalStateException) {
-                false
-            }
+            val focused = shellFocus.entry?.tryRequestFocus() == true ||
+                contentFocusRequester.tryRequestFocus()
             if (focused) {
                 focusTracker.pendingContentFocus = false
                 return@LaunchedEffect
@@ -254,55 +281,137 @@ private fun SignedInShell(
         focusTracker.pendingContentFocus = false
     }
 
-    val showRail = currentDestination.isTopLevelRailRoute()
+    val showTopBar = currentDestination.isTopLevelRoute()
 
     val canExplore = signedIn.user == null ||
         sessionManager.can(Permissions.LIBRARY_READ) ||
         sessionManager.can(Permissions.REQUESTS_READ) ||
         sessionManager.can(Permissions.REQUESTS_WRITE)
+    val canLibrary = signedIn.user == null || sessionManager.can(Permissions.LIBRARY_READ)
     val canDownloads = signedIn.user == null || sessionManager.can(Permissions.DOWNLOADS_READ)
 
-    val visibleDestinations = remember(canExplore, canDownloads) {
+    val visibleDestinations = remember(canExplore, canDownloads, canLibrary) {
         buildList {
-            add(TopDestination.Search)
             add(TopDestination.Home)
-            add(TopDestination.Library)
-            if (canExplore) add(TopDestination.Explore)
+            if (canLibrary) {
+                add(TopDestination.Movies)
+                add(TopDestination.Shows)
+            }
+            if (canExplore) add(TopDestination.Discover)
             if (canDownloads) add(TopDestination.Downloads)
+            add(TopDestination.Search)
         }
     }
 
-    fun navigateTop(route: Any) {
+    fun isCurrentTop(route: Any): Boolean {
+        val entry = navController.currentBackStackEntry ?: return route == HomeRoute
+        if (!entry.destination.hasRoute(route::class)) return false
+        return route !is LibraryRoute || entry.toRoute<LibraryRoute>().kind == route.kind
+    }
+
+    // focusContent is false when the tab bar opens the tab: focus stays in the bar until Down.
+    fun navigateTop(route: Any, focusContent: Boolean = true) {
+        pendingTab = null
         navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
+            popUpTo(navController.graph.id) {
+                inclusive = true
             }
             launchSingleTop = true
-            restoreState = true
+        }
+        focusTracker.contentVisited = false
+        focusTracker.pendingContentFocus = focusContent
+        if (focusContent) contentFocusNonce++
+    }
+
+    LaunchedEffect(pendingTab) {
+        val route = pendingTab ?: return@LaunchedEffect
+        delay(TAB_FOLLOW_DELAY_MS)
+        if (shellFocus.barHasFocus && !isCurrentTop(route)) {
+            navigateTop(route, focusContent = false)
+        }
+        pendingTab = null
+    }
+
+    fun onTabFocused(route: Any) {
+        focusTracker.pendingContentFocus = false
+        pendingTab = if (isCurrentTop(route)) null else route
+    }
+
+    // Down (or OK) in the tab bar: into the tab's screen, where the viewer last was in it, or at the
+    // place the screen registered as its entry.
+    fun enterContentFromBar(): Boolean {
+        val pending = pendingTab
+        if (pending != null && !isCurrentTop(pending)) {
+            navigateTop(pending, focusContent = true)
+            return true
+        }
+        pendingTab = null
+        focusTracker.pendingContentFocus = false
+        if (focusTracker.contentVisited && contentFocusRequester.tryRequestFocus()) return true
+        return shellFocus.entry?.tryRequestFocus() == true || contentFocusRequester.tryRequestFocus()
+    }
+
+    fun selectFromBar(route: Any) {
+        if (isCurrentTop(route)) {
+            enterContentFromBar()
+        } else {
+            navigateTop(route, focusContent = true)
         }
     }
 
-    fun openPlayer(target: PlaybackTarget) {
+    fun focusTopBar(): Boolean = barFocusRequester.tryRequestFocus()
+
+    val onHome = currentDestination == null || currentDestination.hasRoute<HomeRoute>()
+    val onNonHomeTopRoute = showTopBar && !onHome
+    // Back from a tab's content returns Home; Back on Home's content lifts focus to the tab bar;
+    // Back in the tab bar moves to the Home tab, and from there leaves the app.
+    BackHandler(enabled = onNonHomeTopRoute && !barHasFocus) {
+        navigateTop(HomeRoute)
+    }
+    BackHandler(enabled = showTopBar && onHome && !barHasFocus) {
+        shellFocus.viewerInBar = true
+        focusTopBar()
+    }
+    BackHandler(enabled = showTopBar && barHasFocus && (!onHome || pendingTab != null)) {
+        if (!tabRequesters.getValue(TopDestination.Home).tryRequestFocus()) navigateTop(HomeRoute)
+    }
+
+    fun openPlayer(target: PlaybackTarget, startSeconds: Double? = null) {
+        val start = startSeconds ?: -1.0
         when (target) {
-            is PlaybackTarget.Movie -> navController.navigate(PlayerMovieRoute(target.id))
+            is PlaybackTarget.Movie -> navController.navigate(PlayerMovieRoute(target.id, start))
             is PlaybackTarget.Episode -> navController.navigate(
-                PlayerEpisodeRoute(target.seriesId, target.episodeId),
+                PlayerEpisodeRoute(target.seriesId, target.episodeId, start),
             )
         }
     }
+    val playDefault: (PlaybackTarget) -> Unit = { openPlayer(it) }
+    val playFrom: (PlaybackTarget, Double?) -> Unit = { target, start -> openPlayer(target, start) }
 
-    // Overlay layout: content stays at a fixed start inset (CollapsedRailWidth) so expanding
-    // or collapsing the navigation rail never resizes or relayouts the active screen.
-    Box(modifier = Modifier.fillMaxSize()) {
+    // The tab bar floats over full-bleed content, so the ambient backdrop runs under it.
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onPreviewKeyEvent { event ->
+                if (event.key == Key.DirectionUp && event.type == KeyEventType.KeyDown) {
+                    focusTracker.upPressedAt = SystemClock.uptimeMillis()
+                }
+                false
+            },
+    ) {
+        CompositionLocalProvider(LocalShellFocus provides shellFocus) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = if (showRail) CollapsedRailWidth else 0.dp)
                 .focusRequester(contentFocusRequester)
                 .onFocusChanged { state ->
                     focusTracker.contentHasFocus = state.hasFocus
-                    if (state.hasFocus) focusTracker.pendingContentFocus = false
+                    if (state.hasFocus) {
+                        focusTracker.pendingContentFocus = false
+                        focusTracker.contentVisited = true
+                    }
                 }
+                .focusRestorer()
                 .focusGroup(),
         ) {
             NavHost(
@@ -310,28 +419,28 @@ private fun SignedInShell(
                 startDestination = HomeRoute,
                 modifier = Modifier.fillMaxSize(),
                 enterTransition = {
-                    if (initialState.destination.isTopLevelRailRoute() && targetState.destination.isTopLevelRailRoute()) {
+                    if (initialState.destination.isTopLevelRoute() && targetState.destination.isTopLevelRoute()) {
                         EnterTransition.None
                     } else {
                         fadeIn(animationSpec = tween(durationMillis = DETAIL_ENTER_MS))
                     }
                 },
                 exitTransition = {
-                    if (initialState.destination.isTopLevelRailRoute() && targetState.destination.isTopLevelRailRoute()) {
+                    if (initialState.destination.isTopLevelRoute() && targetState.destination.isTopLevelRoute()) {
                         ExitTransition.None
                     } else {
                         fadeOut(animationSpec = tween(durationMillis = DETAIL_EXIT_MS))
                     }
                 },
                 popEnterTransition = {
-                    if (initialState.destination.isTopLevelRailRoute() && targetState.destination.isTopLevelRailRoute()) {
+                    if (initialState.destination.isTopLevelRoute() && targetState.destination.isTopLevelRoute()) {
                         EnterTransition.None
                     } else {
                         fadeIn(animationSpec = tween(durationMillis = DETAIL_ENTER_MS))
                     }
                 },
                 popExitTransition = {
-                    if (initialState.destination.isTopLevelRailRoute() && targetState.destination.isTopLevelRailRoute()) {
+                    if (initialState.destination.isTopLevelRoute() && targetState.destination.isTopLevelRoute()) {
                         ExitTransition.None
                     } else {
                         fadeOut(animationSpec = tween(durationMillis = DETAIL_EXIT_MS))
@@ -343,23 +452,26 @@ private fun SignedInShell(
                         signedIn = signedIn,
                         sessionManager = sessionManager,
                         dataStore = dataStore,
-                        onPlay = ::openPlayer,
+                        onPlay = playFrom,
                         onOpenMovie = { navController.navigate(MovieDetailRoute(it)) },
                         onOpenSeries = { navController.navigate(SeriesDetailRoute(it)) },
                         onOpenExploreTitle = { type, tmdbId ->
                             navController.navigate(ExploreTitleRoute(type, tmdbId))
                         },
-                        onNavigateLibrary = { navigateTop(LibraryRoute) },
+                        onNavigateLibrary = { kind -> navigateTop(LibraryRoute(kind)) },
                         onNavigateExplore = { navigateTop(ExploreRoute) },
                         onNavigateDownloads = { navigateTop(DownloadsRoute) },
                     )
                 }
 
-                composable<LibraryRoute> {
+                composable<LibraryRoute> { entry ->
+                    val route = entry.toRoute<LibraryRoute>()
                     LibraryScreen(
                         signedIn = signedIn,
                         sessionManager = sessionManager,
                         dataStore = dataStore,
+                        kind = route.kind,
+                        onPlay = playFrom,
                         onOpenMovie = { navController.navigate(MovieDetailRoute(it)) },
                         onOpenSeries = { navController.navigate(SeriesDetailRoute(it)) },
                     )
@@ -391,23 +503,27 @@ private fun SignedInShell(
                 }
 
                 composable<DownloadsRoute> {
-                    DownloadsScreen(
-                        signedIn = signedIn,
-                        dataStore = dataStore,
-                        onOpenMovie = { navController.navigate(MovieDetailRoute(it)) },
-                        onOpenSeries = { navController.navigate(SeriesDetailRoute(it)) },
-                    )
+                    Box(Modifier.fillMaxSize().padding(top = Marquee.TopBarHeight + 4.dp)) {
+                        DownloadsScreen(
+                            signedIn = signedIn,
+                            dataStore = dataStore,
+                            onOpenMovie = { navController.navigate(MovieDetailRoute(it)) },
+                            onOpenSeries = { navController.navigate(SeriesDetailRoute(it)) },
+                        )
+                    }
                 }
 
                 composable<AccountRoute> {
                     val sseConnected by sessionManager.sseConnected.collectAsState()
-                    AccountScreen(
-                        sessionManager = sessionManager,
-                        signedIn = signedIn,
-                        sseConnected = sseConnected,
-                        audioPassthrough = audioPassthrough,
-                        onAudioPassthroughChange = onAudioPassthroughChange,
-                    )
+                    Box(Modifier.fillMaxSize().padding(top = Marquee.TopBarHeight + 4.dp)) {
+                        AccountScreen(
+                            sessionManager = sessionManager,
+                            signedIn = signedIn,
+                            sseConnected = sseConnected,
+                            audioPassthrough = audioPassthrough,
+                            onAudioPassthroughChange = onAudioPassthroughChange,
+                        )
+                    }
                 }
 
                 composable<MovieDetailRoute> { entry ->
@@ -416,18 +532,27 @@ private fun SignedInShell(
                         movieId = route.movieId,
                         signedIn = signedIn,
                         sessionManager = sessionManager,
-                        onPlay = ::openPlayer,
+                        dataStore = dataStore,
+                        onPlay = playFrom,
+                        onOpenMovie = { navController.navigate(MovieDetailRoute(it)) },
                         onBack = { navController.popBackStack() },
                     )
                 }
 
                 composable<SeriesDetailRoute> { entry ->
                     val route = entry.toRoute<SeriesDetailRoute>()
+                    // Read once each time the page comes back, so it is not reused later.
+                    val lastPlayedEpisodeId = remember(entry) {
+                        entry.savedStateHandle.remove<String>(LAST_PLAYED_EPISODE_KEY)
+                    }
                     SeriesDetailScreen(
+                        lastPlayedEpisodeId = lastPlayedEpisodeId,
                         seriesId = route.seriesId,
                         signedIn = signedIn,
                         sessionManager = sessionManager,
-                        onPlay = ::openPlayer,
+                        dataStore = dataStore,
+                        onPlay = playFrom,
+                        onOpenSeries = { navController.navigate(SeriesDetailRoute(it)) },
                         onBack = { navController.popBackStack() },
                     )
                 }
@@ -439,7 +564,7 @@ private fun SignedInShell(
                         tmdbId = route.tmdbId,
                         signedIn = signedIn,
                         sessionManager = sessionManager,
-                        onPlay = ::openPlayer,
+                        onPlay = playDefault,
                         onOpenMovie = { navController.navigate(MovieDetailRoute(it)) },
                         onOpenSeries = { navController.navigate(SeriesDetailRoute(it)) },
                         onOpenExploreTitle = { type, tmdbId ->
@@ -464,10 +589,12 @@ private fun SignedInShell(
 
                 composable<PlayerMovieRoute> { entry ->
                     val route = entry.toRoute<PlayerMovieRoute>()
+                    DisposableEffect(Unit) { onDispose { dataStore.refreshAfterPlayback() } }
                     PlayerScreen(
                         target = PlaybackTarget.Movie(route.movieId),
                         signedIn = signedIn,
                         audioPassthrough = audioPassthrough,
+                        initialStartSeconds = route.startSeconds.takeIf { it != PlayStart.ASK },
                         onPlayNextEpisode = { _, _ -> },
                         onClose = { navController.popBackStack() },
                     )
@@ -475,57 +602,68 @@ private fun SignedInShell(
 
                 composable<PlayerEpisodeRoute> { entry ->
                     val route = entry.toRoute<PlayerEpisodeRoute>()
+                    DisposableEffect(Unit) { onDispose { dataStore.refreshAfterPlayback() } }
                     PlayerScreen(
                         target = PlaybackTarget.Episode(route.seriesId, route.episodeId),
                         signedIn = signedIn,
                         audioPassthrough = audioPassthrough,
+                        initialStartSeconds = route.startSeconds.takeIf { it != PlayStart.ASK },
                         onPlayNextEpisode = { seriesId, nextEpisodeId ->
-                            navController.navigate(PlayerEpisodeRoute(seriesId, nextEpisodeId)) {
+                            navController.navigate(PlayerEpisodeRoute(seriesId, nextEpisodeId, 0.0)) {
                                 popUpTo<PlayerEpisodeRoute> { inclusive = true }
                             }
                         },
-                        onClose = { navController.popBackStack() },
+                        onClose = {
+                            // Up Next replaces this route, so it always names the episode on screen.
+                            navController.previousBackStackEntry
+                                ?.takeIf { it.destination.hasRoute<SeriesDetailRoute>() }
+                                ?.savedStateHandle
+                                ?.set(LAST_PLAYED_EPISODE_KEY, route.episodeId)
+                            navController.popBackStack()
+                        },
                     )
                 }
             }
         }
+        }
 
-        if (showRail) {
+        if (showTopBar) {
+            val libraryKind = if (currentDestination?.hasRoute<LibraryRoute>() == true) {
+                backStackEntry?.toRoute<LibraryRoute>()?.kind
+            } else {
+                null
+            }
             val selectedDestination = when {
                 currentDestination?.hasRoute<SearchRoute>() == true -> TopDestination.Search
-                currentDestination?.hasRoute<LibraryRoute>() == true -> TopDestination.Library
-                currentDestination?.hasRoute<ExploreRoute>() == true -> TopDestination.Explore
+                libraryKind == "tv" -> TopDestination.Shows
+                libraryKind != null -> TopDestination.Movies
+                currentDestination?.hasRoute<ExploreRoute>() == true -> TopDestination.Discover
                 currentDestination?.hasRoute<DownloadsRoute>() == true -> TopDestination.Downloads
                 currentDestination?.hasRoute<AccountRoute>() == true -> null
                 else -> TopDestination.Home
             }
-            TvNavigationRailOverlay(
+            val accountSelected = currentDestination?.hasRoute<AccountRoute>() == true
+            MarqueeTopBar(
                 destinations = visibleDestinations,
                 selectedDestination = selectedDestination,
                 downloadsStateFlow = dataStore.downloads,
-                sseConnectedFlow = sessionManager.sseConnected,
-                accountSelected = currentDestination?.hasRoute<AccountRoute>() == true,
-                accountLabel = signedIn.user?.name?.takeIf { it.isNotBlank() } ?: "Account",
-                onSelectDestination = { dest ->
-                    navigateTop(dest.route)
-                    focusTracker.pendingContentFocus = true
-                    contentFocusNonce++
-                },
-                onSelectAccount = {
-                    navigateTop(AccountRoute)
-                    focusTracker.pendingContentFocus = true
-                    contentFocusNonce++
-                },
-                onRailItemFocused = {
-                    focusTracker.pendingContentFocus = false
-                },
-                onExitRailRight = {
-                    focusTracker.pendingContentFocus = false
-                    try {
-                        contentFocusRequester.requestFocus()
-                    } catch (_: IllegalStateException) {
-                        false
+                accountSelected = accountSelected,
+                accountName = signedIn.user?.name?.takeIf { it.isNotBlank() } ?: "Account",
+                barFocusRequester = barFocusRequester,
+                tabRequesters = tabRequesters,
+                accountRequester = accountRequester,
+                onTabFocused = { dest -> onTabFocused(dest.route) },
+                onAccountFocused = { onTabFocused(AccountRoute) },
+                onSelectDestination = { dest -> selectFromBar(dest.route) },
+                onSelectAccount = { selectFromBar(AccountRoute) },
+                onExitDown = { enterContentFromBar() },
+                onMoveAlongBar = { shellFocus.viewerInBar = true },
+                onBarFocusChanged = { hasFocus ->
+                    shellFocus.barHasFocus = hasFocus
+                    if (hasFocus && SystemClock.uptimeMillis() - focusTracker.upPressedAt < UP_INTO_BAR_MS) {
+                        shellFocus.viewerInBar = true
                     }
+                    if (!hasFocus) shellFocus.viewerInBar = false
                 },
             )
         }
@@ -533,370 +671,143 @@ private fun SignedInShell(
 }
 
 @Composable
-private fun TvNavigationRailOverlay(
+private fun MarqueeTopBar(
     destinations: List<TopDestination>,
     selectedDestination: TopDestination?,
     downloadsStateFlow: StateFlow<DownloadsCacheState>,
-    sseConnectedFlow: StateFlow<Boolean>,
     accountSelected: Boolean,
-    accountLabel: String,
+    accountName: String,
+    barFocusRequester: FocusRequester,
+    tabRequesters: Map<TopDestination, FocusRequester>,
+    accountRequester: FocusRequester,
+    onTabFocused: (TopDestination) -> Unit,
+    onAccountFocused: () -> Unit,
     onSelectDestination: (TopDestination) -> Unit,
     onSelectAccount: () -> Unit,
-    onRailItemFocused: () -> Unit,
-    onExitRailRight: () -> Boolean,
+    onExitDown: () -> Unit,
+    onMoveAlongBar: () -> Unit,
+    onBarFocusChanged: (Boolean) -> Unit,
 ) {
     val downloadsState by downloadsStateFlow.collectAsState()
-    val sseConnected by sseConnectedFlow.collectAsState()
-    var railHasFocus by remember { mutableStateOf(false) }
-    val itemFocusRequesters = remember { TopDestination.entries.associateWith { FocusRequester() } }
-    val accountFocusRequester = remember { FocusRequester() }
-    val expandProgressState = animateFloatAsState(
-        targetValue = if (railHasFocus) 1f else 0f,
-        animationSpec = tween(durationMillis = RAIL_ANIM_MS, easing = FastOutSlowInEasing),
-        label = "tvRailExpand",
-    )
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        // Scrim drawn strictly in the draw phase so the underlying screen never recomposes.
-        Spacer(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(start = CollapsedRailWidth)
-                .drawBehind {
-                    val alpha = expandProgressState.value * 0.48f
-                    if (alpha > 0.001f) {
-                        drawRect(Color.Black.copy(alpha = alpha))
-                    }
-                },
-        )
-
-        Row(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .layout { measurable, constraints ->
-                    val collapsedPx = CollapsedRailWidth.toPx()
-                    val expandedPx = ExpandedRailWidth.toPx()
-                    val targetWidthPx = (collapsedPx + (expandedPx - collapsedPx) * expandProgressState.value)
-                        .roundToInt()
-                        .coerceIn(constraints.minWidth, constraints.maxWidth)
-                    val placeable = measurable.measure(
-                        constraints.copy(minWidth = targetWidthPx, maxWidth = targetWidthPx),
-                    )
-                    layout(placeable.width, placeable.height) {
-                        placeable.placeRelative(0, 0)
-                    }
+    val requesters = tabRequesters
+    val fallback = when {
+        accountSelected -> accountRequester
+        selectedDestination != null -> requesters.getValue(selectedDestination)
+        else -> FocusRequester.Default
+    }
+    val latestOnBarFocusChanged by rememberUpdatedState(onBarFocusChanged)
+    DisposableEffect(Unit) {
+        onDispose { latestOnBarFocusChanged(false) }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = Marquee.Edge, end = Marquee.Edge, top = Marquee.TopBarTop)
+            .focusRequester(barFocusRequester)
+            .onFocusChanged { onBarFocusChanged(it.hasFocus) }
+            // Entering the bar always lands on the selected tab, never on whatever was focused last.
+            .focusProperties {
+                onEnter = {
+                    if (fallback != FocusRequester.Default && fallback.requestFocus()) cancelFocusChange()
                 }
-                .fillMaxHeight()
-                .background(ConstellarrColors.Inset)
-                .focusProperties {
-                    onEnter = {
-                        val target = when {
-                            accountSelected -> accountFocusRequester
-                            selectedDestination != null -> itemFocusRequesters[selectedDestination]
-                            else -> null
-                        }
-                        if (target != null) {
-                            try {
-                                target.requestFocus()
-                            } catch (_: IllegalStateException) {
-                                // Destination item not attached yet; fall back to default entry.
-                            }
-                        }
+            }
+            // The screen under the bar is full-bleed, so it starts behind the bar and the platform's
+            // focus search never finds it below. Down goes into the screen here instead.
+            .onPreviewKeyEvent { event ->
+                when (event.key) {
+                    Key.DirectionDown -> {
+                        if (event.type == KeyEventType.KeyDown) onExitDown()
+                        true
                     }
-                }
-                .focusGroup()
-                .onFocusChanged { railHasFocus = it.hasFocus }
-                .onPreviewKeyEvent { event ->
-                    if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionRight) {
-                        onExitRailRight()
-                    } else {
+                    Key.DirectionLeft, Key.DirectionRight -> {
+                        if (event.type == KeyEventType.KeyDown) onMoveAlongBar()
                         false
                     }
-                },
-        ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .padding(vertical = ConstellarrSpace.OverscanVertical, horizontal = ConstellarrSpace.Md),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clipToBounds(),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                            .width(ExpandedRailInnerItemWidth)
-                            .padding(horizontal = 12.dp, vertical = ConstellarrSpace.Xs),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-                    ) {
-                        ConstellarrBrandMark(
-                            modifier = Modifier.size(22.dp),
-                            color = ConstellarrColors.Foreground,
-                        )
-                        Text(
-                            text = "Constellarr",
-                            style = ConstellarrType.Section.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = (-0.3).sp,
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.graphicsLayer {
-                                compositingStrategy = CompositingStrategy.ModulateAlpha
-                                alpha = ((expandProgressState.value - 0.15f) / 0.85f).coerceIn(0f, 1f)
-                            },
-                        )
-                    }
+                    else -> false
                 }
-
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    destinations.forEach { destination ->
-                        val badgeCount = if (destination == TopDestination.Downloads) {
-                            downloadsState.activeDownloadCount
-                        } else {
-                            0
-                        }
-                        RailItem(
-                            icon = destination.icon,
-                            label = destination.label,
-                            selected = selectedDestination == destination,
-                            expandProgress = expandProgressState,
-                            badgeCount = badgeCount,
-                            onFocused = onRailItemFocused,
-                            onClick = { onSelectDestination(destination) },
-                            modifier = Modifier.focusRequester(itemFocusRequesters.getValue(destination)),
-                        )
-                    }
-                }
-
-                AccountRailItem(
-                    name = accountLabel,
-                    selected = accountSelected,
-                    expandProgress = expandProgressState,
-                    sseConnected = sseConnected,
-                    onFocused = onRailItemFocused,
-                    onClick = onSelectAccount,
-                    modifier = Modifier.focusRequester(accountFocusRequester),
-                )
             }
-
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .fillMaxHeight()
-                    .background(ConstellarrColors.Border),
+            .focusGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        ConstellarrBrandMark(modifier = Modifier.padding(end = 11.dp).size(20.dp))
+        destinations.filter { it != TopDestination.Search }.forEach { destination ->
+            MarqueeTab(
+                label = destination.label,
+                selected = destination == selectedDestination,
+                badge = destination == TopDestination.Downloads && downloadsState.activeDownloadCount > 0,
+                onClick = { onSelectDestination(destination) },
+                onFocused = { onTabFocused(destination) },
+                modifier = Modifier.focusRequester(requesters.getValue(destination)),
             )
         }
+        Spacer(Modifier.weight(1f))
+        if (TopDestination.Search in destinations) {
+            MarqueeTab(
+                label = "",
+                icon = Icons.Rounded.Search,
+                contentDescription = "Search",
+                selected = selectedDestination == TopDestination.Search,
+                onClick = { onSelectDestination(TopDestination.Search) },
+                onFocused = { onTabFocused(TopDestination.Search) },
+                modifier = Modifier.focusRequester(requesters.getValue(TopDestination.Search)),
+            )
+        }
+        AccountAvatarButton(
+            name = accountName,
+            selected = accountSelected,
+            onClick = onSelectAccount,
+            onFocused = onAccountFocused,
+            modifier = Modifier.focusRequester(accountRequester),
+        )
     }
 }
 
 @Composable
-private fun RailItem(
-    icon: ImageVector,
-    label: String,
+private fun AccountAvatarButton(
+    name: String,
     selected: Boolean,
-    expandProgress: State<Float>,
-    badgeCount: Int = 0,
-    onFocused: () -> Unit,
     onClick: () -> Unit,
+    onFocused: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val contentColor = when {
-        focused -> ConstellarrColors.PrimaryForeground
-        selected -> ConstellarrColors.Foreground
-        else -> ConstellarrColors.MutedForeground
-    }
-
     Surface(
         onClick = onClick,
         modifier = modifier
-            .fillMaxWidth()
-            .height(44.dp)
-            .onFocusChanged { state ->
-                if (!focused && state.isFocused) onFocused()
-                focused = state.isFocused
+            .padding(start = 4.dp)
+            .size(28.dp)
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onFocused()
             },
-        shape = ClickableSurfaceDefaults.shape(shape = RailItemShape),
+        shape = ClickableSurfaceDefaults.shape(shape = CircleShape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (selected) RailSelectedContainer else Color.Transparent,
-            contentColor = contentColor,
-            focusedContainerColor = ConstellarrColors.Primary,
-            focusedContentColor = ConstellarrColors.PrimaryForeground,
-            pressedContainerColor = ConstellarrColors.Primary.copy(alpha = 0.85f),
-            pressedContentColor = ConstellarrColors.PrimaryForeground,
+            containerColor = ConstellarrColors.Accent,
+            contentColor = ConstellarrColors.Foreground,
+            focusedContainerColor = ConstellarrColors.Foreground,
+            focusedContentColor = ConstellarrColors.Background,
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f, pressedScale = 0.98f),
         border = ClickableSurfaceDefaults.border(
             border = if (selected) {
-                Border(BorderStroke(1.dp, ConstellarrColors.Border), shape = RailItemShape)
+                Border(BorderStroke(1.5.dp, ConstellarrColors.Foreground), shape = CircleShape)
             } else {
                 Border.None
             },
-            focusedBorder = Border(BorderStroke(2.dp, Color.White), shape = RailItemShape),
         ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clipToBounds(),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Row(
-                modifier = Modifier
-                    .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                    .width(ExpandedRailInnerItemWidth)
-                    .fillMaxHeight()
-                    .padding(horizontal = 13.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-            ) {
-                Box {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = label,
-                        tint = contentColor,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    if (badgeCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .align(Alignment.TopEnd)
-                                .graphicsLayer {
-                                    compositingStrategy = CompositingStrategy.ModulateAlpha
-                                    alpha = (1f - expandProgress.value * 2f).coerceIn(0f, 1f)
-                                }
-                                .clip(CircleShape)
-                                .background(ConstellarrColors.Signal),
-                        )
-                    }
-                }
-                Text(
-                    text = label,
-                    style = ConstellarrType.Label.copy(
-                        color = contentColor,
-                        fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .graphicsLayer {
-                            compositingStrategy = CompositingStrategy.ModulateAlpha
-                            alpha = ((expandProgress.value - 0.15f) / 0.85f).coerceIn(0f, 1f)
-                        },
-                )
-                if (badgeCount > 0) {
-                    Text(
-                        text = badgeCount.toString(),
-                        style = ConstellarrType.Figures.copy(
-                            color = if (focused) ConstellarrColors.PrimaryForeground else ConstellarrColors.Signal,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        modifier = Modifier.graphicsLayer {
-                            compositingStrategy = CompositingStrategy.ModulateAlpha
-                            alpha = ((expandProgress.value - 0.25f) / 0.75f).coerceIn(0f, 1f)
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AccountRailItem(
-    name: String,
-    selected: Boolean,
-    expandProgress: State<Float>,
-    sseConnected: Boolean,
-    onFocused: () -> Unit,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var focused by remember { mutableStateOf(false) }
-    val contentColor = when {
-        focused -> ConstellarrColors.PrimaryForeground
-        selected -> ConstellarrColors.Foreground
-        else -> ConstellarrColors.MutedForeground
-    }
-
-    Surface(
-        onClick = onClick,
-        modifier = modifier
-            .fillMaxWidth()
-            .height(46.dp)
-            .onFocusChanged { state ->
-                if (!focused && state.isFocused) onFocused()
-                focused = state.isFocused
-            },
-        shape = ClickableSurfaceDefaults.shape(shape = RailItemShape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (selected) RailSelectedContainer else Color.Transparent,
-            contentColor = contentColor,
-            focusedContainerColor = ConstellarrColors.Primary,
-            focusedContentColor = ConstellarrColors.PrimaryForeground,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f, pressedScale = 0.98f),
-        border = ClickableSurfaceDefaults.border(
-            focusedBorder = Border(BorderStroke(2.dp, Color.White), shape = RailItemShape),
-        ),
-        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clipToBounds(),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Row(
-                modifier = Modifier
-                    .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                    .width(ExpandedRailInnerItemWidth)
-                    .fillMaxHeight()
-                    .padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
-            ) {
-                Box {
-                    TvAvatar(
-                        name = name,
-                        size = 28.dp,
-                        containerColor = if (focused) ConstellarrColors.PrimaryForeground.copy(alpha = 0.14f) else ConstellarrColors.Raised,
-                        contentColor = contentColor,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .align(Alignment.BottomEnd)
-                            .clip(CircleShape)
-                            .background(if (sseConnected) ConstellarrColors.Success else ConstellarrColors.Signal),
-                    )
-                }
-                Text(
-                    text = name,
-                    style = ConstellarrType.Label.copy(
-                        color = contentColor,
-                        fontWeight = if (selected || focused) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.graphicsLayer {
-                        compositingStrategy = CompositingStrategy.ModulateAlpha
-                        alpha = ((expandProgress.value - 0.15f) / 0.85f).coerceIn(0f, 1f)
-                    },
-                )
-            }
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                text = avatarInitials(name),
+                style = ConstellarrType.Caption.copy(
+                    color = if (focused) ConstellarrColors.Background else ConstellarrColors.Foreground,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                maxLines = 1,
+            )
         }
     }
 }

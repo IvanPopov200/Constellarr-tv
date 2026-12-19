@@ -45,10 +45,10 @@ app/src/main/java/app/constellarr/tv/
   core/theme/      design tokens mirrored from Constellarr
   core/api/        typed Constellarr & Jellyfin API clients and SSE parser
   core/session/    encrypted connection storage, auth/permission state, live SSE
-  core/ui/         10-foot Compose for TV design-system primitives
+  core/ui/         Marquee 10-foot Compose for TV design system
   player/          PlaybackEngine seam, libVLC adapter, Jellyfin progress reporter
   feature/         onboarding, home, library, search, explore, downloads, player
-  navigation/      TV navigation rail shell and route graph
+  navigation/      top tab bar shell and route graph
 tools/libvlc/      build script and patches for the libVLC that releases carry (docs/PLAYER.md)
 docs/              lasting documentation (ARCHITECTURE.md, PLAYER.md, DEVICES.md)
 ```

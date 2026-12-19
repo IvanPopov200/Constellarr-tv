@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -47,6 +48,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Border
@@ -69,10 +71,13 @@ import app.constellarr.tv.core.theme.ConstellarrType
 import app.constellarr.tv.core.ui.ArtworkRequest
 import app.constellarr.tv.core.ui.ConstellarrImage
 import app.constellarr.tv.core.ui.PosterFallbackCard
+import app.constellarr.tv.core.ui.ProvideTvVerticalBringIntoViewSpec
 import app.constellarr.tv.core.ui.TvConfirmDialog
 import app.constellarr.tv.core.ui.TvEmptyState
 import app.constellarr.tv.core.ui.TvErrorState
+import app.constellarr.tv.core.ui.Marquee
 import app.constellarr.tv.core.ui.TvFilterChip
+import app.constellarr.tv.core.ui.TvFocusRow
 import app.constellarr.tv.core.ui.TvPrimaryButton
 import app.constellarr.tv.core.ui.TvSecondaryButton
 import app.constellarr.tv.core.ui.TvSkeletonRows
@@ -182,13 +187,21 @@ fun RequestsScreen(
     val serverUrl = signedIn.connection.serverUrl
     val token = signedIn.connection.token
 
+    val listState = rememberLazyListState()
+    val pinnedTopKeys = remember { setOf<Any>("requests-header", "requests-filters") }
+
+    ProvideTvVerticalBringIntoViewSpec(
+        listState = listState,
+        pinnedTopKeys = pinnedTopKeys,
+    ) {
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(ConstellarrColors.Background),
         contentPadding = PaddingValues(
-            horizontal = ConstellarrSpace.OverscanHorizontal,
-            vertical = ConstellarrSpace.OverscanVertical,
+            horizontal = Marquee.Edge,
+            vertical = ConstellarrSpace.OverscanVertical + 8.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(ConstellarrSpace.Lg),
     ) {
@@ -202,14 +215,10 @@ fun RequestsScreen(
                     horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Md),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TvSecondaryButton(
-                        label = "Back",
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        onClick = onBack,
-                    )
+                    // Back on the remote returns to Discover; there is no on-screen Back button.
                     Text(
                         text = "Requests",
-                        style = ConstellarrType.PageTitle,
+                        style = Marquee.HeroTitle.copy(fontSize = 28.sp, lineHeight = 32.sp),
                     )
                 }
 
@@ -225,17 +234,18 @@ fun RequestsScreen(
             item(key = "approval-notice") { Text(notice, style = ConstellarrType.Body) }
         }
         item(key = "requests-filters") {
-            Row(
+            TvFocusRow(
                 horizontalArrangement = Arrangement.spacedBy(ConstellarrSpace.Sm),
                 verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RequestFilterTab.entries.forEach { tab ->
+            ) { firstTabFocus ->
+                RequestFilterTab.entries.forEachIndexed { index, tab ->
                     val count = if (loaded) tabCounts[tab] else null
                     TvFilterChip(
                         label = tab.label,
                         selected = selectedTab == tab,
                         count = count,
                         onClick = { selectedTab = tab },
+                        modifier = if (index == 0) Modifier.focusRequester(firstTabFocus) else Modifier,
                     )
                 }
             }
@@ -280,7 +290,7 @@ fun RequestsScreen(
             else -> {
                 items(
                     items = filteredRequests,
-                    key = { it.id },
+                    key = { "${selectedTab.name}:${it.id}" },
                     contentType = { "request" },
                 ) { request ->
                     RequestListItem(
@@ -296,6 +306,7 @@ fun RequestsScreen(
                 }
             }
         }
+    }
     }
 
     activeRequest?.let { selected ->

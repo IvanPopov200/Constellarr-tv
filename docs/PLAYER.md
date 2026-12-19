@@ -15,11 +15,21 @@ The app uses the stable libVLC 3 line (`libvlc-all` 3.7.8, a snapshot of VLC's 3
 - Redacts any `scheme://...` URL from error messages via `redactStreamUrls` so Jellyfin `ApiKey` tokens never leak.
 - Routes HTTP(S) media and external subtitle fetches through a loopback-only `LocalStreamProxy` backed by OkHttp with redirects disabled and standard TLS certificate validation; libVLC never receives the Jellyfin `ApiKey` directly and never follows upstream redirects.
 - Applies `startPositionSeconds` once on load as the `:start-time` media option, seeks to the exact position rather than the nearest keyframe (`setTime(ms, false)`), handles unknown-duration containers via position fraction, and rejects untrusted certificate prompts by default.
-- Maps libVLC's integer track ids and `Title - [Language]` names to `PlayerTrack` (`mapVlcTracks`), filtering the synthetic `-1` "Disable" subtitle track so the UI renders its own `Off` option. The first audio and subtitle choice is libVLC's, which follows the file's default flags.
+- Maps libVLC's integer track ids and `Title - [Language]` names to `PlayerTrack` (`mapVlcTracks`), filtering the synthetic `-1` "Disable" subtitle track so the UI renders its own `Off` option. Until the viewer has chosen, libVLC's choice stands: the file's default flags, and external subtitles, which libVLC selects as it adds them.
+- Remembers track choices on the TV (`TrackPreferences.kt`, `TrackMemoryStore.kt`). In a series, the last audio and subtitle choice (or Off) applies to every episode, matched by language and kind (forced, SDH, commentary) since track numbers differ between files. Elsewhere, the subtitle choice is remembered for the language being spoken. Jellyfin's stream details, lined up with libVLC's tracks by order when the counts and languages agree, supply the language and a readable name where libVLC has none, as for external subtitles. Until the viewer picks a track during playback, the remembered choice is applied again as libVLC adds tracks.
 - Attaches the video views on the activity's start and detaches them on its stop. libVLC lets go of the surface when the activity stops (TV standby, the Home button) and does not take it back by itself; without this the film came back as sound over a black screen. A paused libVLC decodes nothing new for the surface it gets back, so the adapter seeks to the current position once the video track is selected again, which puts the frame on screen.
 - Reports a seek made while paused. libVLC 3 sends time events only while it plays, so such a seek never reached `onProgress` and the resume point stored on exit was the position before the seek. `PausedSeekClock` holds the target until libVLC sends a time of its own, or reports it when libVLC finishes buffering or pauses without having played.
 - Tears a player down on its own thread (`VlcTeardown`). `MediaPlayer.stop()` waits for libVLC's input and decoder threads; on the main thread a stalled stream turned that wait into a frozen screen and an ANR. The next player waits up to 4 seconds for the previous one to let go of the hardware decoder.
 - Does not switch the display refresh rate. 24 fps content on a 60 Hz output is shown with 3:2 pulldown.
+
+### Playback info
+
+Select **Playback info** beside Quality, or press **Info** on a remote that sends it to the app. The panel stays open as the controls fade and across quality changes. Back dismisses it without stopping playback. Track and quality drawers temporarily cover it.
+
+- **Original file** uses Jellyfin's video stream metadata. On a hybrid Dolby Vision file the player also identifies the compatible base layer that libVLC 3 uses. This does not confirm the panel's active HDR mode.
+- **Now playing** uses the selected libVLC tracks. Coded dimensions can include padding. A converted stream never inherits a missing video format from the original. The conversion reason describes the choice made in Constellarr. Audio channels describe the track, and passthrough describes the request to libVLC. The receiver's actual signal and the active hardware decoder are unavailable through the binding.
+- Network measures stream and subtitle payload bytes read by the local proxy over the last sampling interval. A buffered player may read nothing for several seconds. The frame counts come from libVLC for this playback session. Sampling runs once a second while the panel is visible and the activity is started.
+- **TV support** shows the highest resolution and its highest advertised refresh rate, HDR formats, common hardware video decoders and Android audio decoders. These are capabilities reported by Android, which can omit formats supported by the TV. Codec listings do not guarantee support for every profile, resolution or connected sound system.
 
 ### Subtitle Fonts (`VlcFontCache.kt`)
 
@@ -65,13 +75,14 @@ The first two show a notice with "Play converted stream (8 Mbps)" and "Play the 
 - The first two to four seconds after a start can drop frames while audio and video settle.
 - Start and seek times are libVLC's. On the Philips 55PUS7354 over Wi-Fi a 4K film showed its first frame 4.4 to 6.3 seconds after "Resume" (about 2 to 3 seconds to open the file, then the decoder start and the 1.5-second buffer), and a 10-second skip moved again after 1.6 to 2.1 seconds.
 - An MP4 with its index at the end of the file is read to that index first. A long film with many tracks has about 25 MB of it, which is three seconds on that TV's Wi-Fi.
-- On the same TV, leaving the player holds the last frame beside the navigation rail for about two seconds (seven in a debug build) while Compose takes the player screen apart and builds Home again.
+- On the same TV, leaving the player holds the last frame for about two seconds (seven in a debug build) while Compose takes the player screen apart and builds Home again.
 - A converted stream takes 10 to 15 seconds to start, because Jellyfin has to start its encoder.
 
 ## Hardware Acceptance Checklist
 
 Emulators decode video in software without real HDMI audio paths. Verify these on physical Android TV hardware (e.g. Google TV Streamer, Chromecast with Google TV, Nvidia Shield, or Sony/TCL/Philips Google TV), with at least one MediaTek-based TV among them:
 
+- Open Playback info with the D-pad, pause, seek and switch from Original to Converted. The file and TV details stay distinct from the stream. Check the TV's own HDR indicator separately. Back closes the panel while the film continues.
 - H.264 MP4 and HEVC 10-bit MKV play directly without server transcoding. AV1 MKV plays directly where the device has an AV1 hardware decoder and shows the conversion notice where it does not.
 - 4K HEVC whose width is not a multiple of 32 (3832×1600) shows a clean picture on the TV panel itself, not only in a screenshot.
 - Dolby Vision with an HDR10 layer plays in the right colours; Dolby Vision without one shows the conversion notice, and the converted stream starts within about 15 seconds.

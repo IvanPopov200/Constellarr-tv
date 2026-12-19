@@ -22,7 +22,21 @@ enum class PlaybackFit {
     Cover,
 }
 
+// Measurements from this player only. Never include a media location or track title here.
+data class PlaybackStats(
+    val videoCodec: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val frameRate: Double? = null,
+    val audioCodec: String? = null,
+    val audioChannels: Int? = null,
+    val displayedFrames: Int? = null,
+    val lostFrames: Int? = null,
+    val receivedBytes: Long? = null,
+)
+
 interface PlaybackEngineHandle {
+    fun stats(): PlaybackStats?
     fun seek(seconds: Double)
     fun play()
     fun pause()

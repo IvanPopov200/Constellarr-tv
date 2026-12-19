@@ -77,7 +77,8 @@ class PlaybackApiTest {
                                     "Id": "ms-1",
                                     "VideoType": "VideoFile",
                                     "MediaStreams": [
-                                      {"Type": "Video", "Index": 0, "Codec": "HEVC", "Width": 3832, "Height": 1600, "VideoRangeType": "DOVIWithHDR10"},
+                                      {"Type": "Video", "Index": 0, "Codec": "HEVC", "Width": 3832, "Height": 1600, "VideoRangeType": "DOVIWithHDR10",
+                                       "BitDepth": 10, "AverageFrameRate": 23.976, "RealFrameRate": 24},
                                       {"Type": "Subtitle", "Index": 3, "IsExternal": true, "Codec": "subrip", "DisplayTitle": "English"}
                                     ]
                                   }]
@@ -109,7 +110,10 @@ class PlaybackApiTest {
         assertEquals(1, plan.externalSubtitles.size)
         assertTrue(plan.externalSubtitles[0].uri.endsWith("/Subtitles/3/Stream.srt?ApiKey=jf_tok_secret"))
         assertEquals("English", plan.externalSubtitles[0].label)
-        assertEquals(OriginalVideo(codec = "hevc", width = 3832, height = 1600, dolbyVisionOnly = false), plan.originalVideo)
+        assertEquals(
+            OriginalVideo("hevc", 3832, 1600, dolbyVisionOnly = false, rangeType = "DOVIWithHDR10", bitDepth = 10, frameRate = 23.976),
+            plan.originalVideo,
+        )
 
         // Verify DirectPlay profile sent to Jellyfin.
         val body = playbackInfoBody!!
@@ -145,6 +149,7 @@ class PlaybackApiTest {
                                   "PlaySessionId": "ps-2",
                                   "MediaSources": [{
                                     "Id": "ms-2",
+                                    "MediaStreams": [{"Type":"Video","Codec":"hevc","VideoRangeType":"HDR10","RealFrameRate":24}],
                                     "TranscodingUrl": "/videos/jf-item-2/master.m3u8?api_key=jf_tok_secret&VideoCodec=h264"
                                   }]
                                 }""",
@@ -165,6 +170,8 @@ class PlaybackApiTest {
         )
 
         assertEquals(PlayMethod.Transcode, plan.method)
+        assertEquals("HDR10", plan.originalVideo?.rangeType)
+        assertEquals(24.0, plan.originalVideo?.frameRate)
         assertTrue(plan.source.contains("?ApiKey=jf_tok_secret&VideoCodec=h264"))
         assertFalse(plan.source.contains("api_key="))
 
@@ -199,7 +206,7 @@ class PlaybackApiTest {
         }
 
         assertEquals(
-            OriginalVideo(codec = "hevc", width = 3840, height = 2160, dolbyVisionOnly = true),
+            OriginalVideo(codec = "hevc", width = 3840, height = 2160, dolbyVisionOnly = true, rangeType = "DOVI"),
             originalVideoFor(
                 "jf-dv",
                 """[{"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"VideoRangeType":"DOVI"}]""",
