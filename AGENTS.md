@@ -60,6 +60,15 @@ docs/              lasting documentation (ARCHITECTURE.md, PLAYER.md, DEVICES.md
   show placeholder or invented data.
 - Confirm manual downloads, requests and approval decisions before submitting them.
 
+## Issue tracking
+
+- Tasks and bugs live in Plane (workspace `constellarr`, project `Constellarr` / `CONST`),
+  tagged `tv`. File server-side needs in the same project with the `core` label.
+- Use `ready` for issues clear enough to start without asking and `needs-input` when an
+  owner decision is needed. Move an issue to `In Progress` when starting, reference the
+  issue ID (e.g. `CONST-12`) in commits or PRs when relevant, and move it to `Done` with
+  a comment linking the change after merging.
+
 ## Public repository rules
 
 - Keep credentials, personal server details, private repository content, and
