@@ -57,3 +57,11 @@ Tagged releases (`v*`) are built and published by `.github/workflows/release.yml
 - `ANDROID_KEYSTORE_PASSWORD`
 - `ANDROID_KEY_ALIAS`
 - `ANDROID_KEY_PASSWORD`
+
+## License
+
+The source code is subject to the terms of the [Mozilla Public License, version 2.0](LICENSE).
+The patches in `tools/libvlc/patches/` change VLC and keep its license, LGPL-2.1-or-later.
+
+Issues and pull requests are welcome. By contributing, you agree to release your
+changes under the same license.
